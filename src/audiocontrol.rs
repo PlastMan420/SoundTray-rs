@@ -1,21 +1,25 @@
 use std::fmt;
 use std::sync::LazyLock;
+use std::ffi::c_void;
 
-use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, WPARAM};
-use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::UI::Controls::TBM_SETPOS;
-use windows::Win32::UI::WindowsAndMessaging::{
-    BM_SETIMAGE, BS_ICON, CreateWindowExW, HICON, HMENU, IMAGE_ICON, SendMessageW, WINDOW_EX_STYLE, WINDOW_STYLE, WS_CHILD, WS_VISIBLE,
+use windows::{
+    Win32::{
+      Foundation::{COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, WPARAM}, Graphics::Gdi::{BeginPaint, CreateSolidBrush, EndPaint, PAINTSTRUCT}, System::LibraryLoader::GetModuleHandleW, UI::WindowsAndMessaging::{BM_SETIMAGE, BN_CLICKED, BS_ICON, CREATESTRUCTW, CS_HREDRAW, CS_VREDRAW, CreateWindowExW, DefWindowProcW, GWLP_USERDATA, GetDlgItem, GetWindowLongPtrW, HICON, HMENU, IDC_ARROW, IMAGE_ICON, LoadCursorW, SendMessageW, SetWindowLongPtrW, WINDOW_EX_STYLE, WINDOW_STYLE, WM_COMMAND, WM_PAINT, WNDCLASSEXW, WS_CHILD, WS_VISIBLE},
+    }, core::{ HRESULT, PCWSTR, w},
 };
-use windows::core::{HRESULT, PCWSTR, w};
-
+use windows::Win32::UI::WindowsAndMessaging::{WM_HSCROLL, WM_VSCROLL, WM_USER};
+use windows::Win32::UI::Controls::{TBM_SETPOS};
 use windows::Win32::{
   UI::Controls::{
       TBS_AUTOTICKS, TBS_NOTICKS, TBS_VERT, TRACKBAR_CLASSW, LoadIconWithScaleDown
   },
 };
 
+use crate::register_window_class;
 use crate::wasapi_process::WasapiProcess;
+
+pub const TBM_SETRANGE: u32 = WM_USER + 6;
+pub const TBM_SETPAGESIZE: u32 = WM_USER + 21;
 
 pub const CONTROL_WIDTH: i32 = 60;
 pub const CONTROL_HEIGHT: i32 = 190;
@@ -27,30 +31,28 @@ pub const IDC_AUDIO_MUTE: usize = 1002;
 pub const IDI_ICON_VOLUME: u16 = 102;
 pub const IDI_ICON_MUTE: u16 = 103;
 
+pub const AUDIO_CONTROL_WINDOW_CLASS: PCWSTR = w!("class__audiocontrolwindow");
+
 pub struct IconHandle(pub HICON);
 unsafe impl Send for IconHandle {}
 unsafe impl Sync for IconHandle {}
 
-fn load_icon_16(id: u16) -> std::result::Result<IconHandle, HRESULT> {
-    unsafe {
-        let hinst: HINSTANCE = GetModuleHandleW(None)
-            .map_err(|e| e.code())?
-            .into();
-        // MAKEINTRESOURCEW(id)
-        let res = PCWSTR(id as usize as *const u16);
-        LoadIconWithScaleDown(Some(hinst), res, 16, 16)
-            .map(IconHandle)
-            .map_err(|e| e.code())
-    }
+unsafe fn load_icon_16(id: u16) -> std::result::Result<IconHandle, HRESULT> {
+  let hinst: HINSTANCE = GetModuleHandleW(None)
+      .map_err(|e| e.code())?
+      .into();
+  // MAKEINTRESOURCEW(id)
+  let res = PCWSTR(id as usize as *const u16);
+  LoadIconWithScaleDown(Some(hinst), res, 16, 16)
+      .map(IconHandle)
+      .map_err(|e| e.code())
 }
 
 pub static ICON_MUTED: LazyLock<std::result::Result<IconHandle, HRESULT>> =
-    LazyLock::new(|| load_icon_16(IDI_ICON_MUTE));
+    LazyLock::new(|| unsafe { load_icon_16(IDI_ICON_MUTE) });
 
 pub static ICON_UNMUTED: LazyLock<std::result::Result<IconHandle, HRESULT>> =
-    LazyLock::new(|| load_icon_16(IDI_ICON_VOLUME));
-
-
+    LazyLock::new(|| unsafe { load_icon_16(IDI_ICON_VOLUME) });
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AudioResult {
@@ -67,17 +69,20 @@ impl fmt::Display for AudioResult {
   }
 }
 
-pub trait AudioControlUi {
-    fn set_slider_position(&mut self, position: f32);
-    fn set_mute_icon(&mut self, muted: bool);
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RectPosition {
   pub x: i32,
   pub y: i32,
   pub width: i32,
   pub height: i32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AudioControlLayout {
+    pub control: RectPosition,
+    pub process_icon: RectPosition,
+    pub slider: RectPosition,
+    pub mute: RectPosition,
 }
 
 pub struct AudioControlInnerControls {
@@ -87,6 +92,7 @@ pub struct AudioControlInnerControls {
 }
 
 pub struct AudioControl {
+  pub h_control_window: HWND,
   pub s_process_controls: WasapiProcess,
   pub s_inner_controls: AudioControlInnerControls
 }
@@ -97,10 +103,26 @@ impl AudioControl {
       h_parent: HWND,
       process: WasapiProcess) -> Self
   {
+    let hinstance = unsafe { GetModuleHandleW(None).expect("Failed to get application instance") };
+
+    let h_control_window = unsafe { CreateWindowExW(
+            WINDOW_EX_STYLE(0),
+            AUDIO_CONTROL_WINDOW_CLASS,                 // PCWSTR of your registered class
+            PCWSTR::null(),
+            WS_CHILD | WS_VISIBLE,
+            0, 0,
+            100, 240,
+            Some(h_parent),               // HWND
+            None,                       // hmenu
+            Some(hinstance.into()),     // HINSTANCE from GetModuleHandleW
+            None                // *const c_void, the lpParam
+        ).expect("Failed to create audio control window") };
+
     Self {
+      h_control_window,
       s_process_controls: process,
       s_inner_controls: unsafe { Self::setup_controls(h_parent) }
-      }
+    }
   }
 
   pub unsafe fn setup_controls(h_parent: HWND) -> AudioControlInnerControls {
@@ -240,10 +262,79 @@ impl AudioControl {
   }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct AudioControlLayout {
-    pub control: RectPosition,
-    pub process_icon: RectPosition,
-    pub slider: RectPosition,
-    pub mute: RectPosition,
+pub fn register_control_window_class(
+  instance: HINSTANCE,
+) -> windows::core::Result<u16> {
+  let window_class = WNDCLASSEXW {
+      cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
+      style: CS_HREDRAW | CS_VREDRAW,
+      lpfnWndProc: Some(audio_control_wndproc),
+      hInstance: instance,
+      hCursor: unsafe { LoadCursorW(None, IDC_ARROW)? },
+      hbrBackground: unsafe { CreateSolidBrush(COLORREF(0x00F0F0F0)) },
+      lpszClassName: AUDIO_CONTROL_WINDOW_CLASS,
+      ..Default::default()
+  };
+
+  register_window_class(&window_class)
+}
+
+unsafe extern "system" fn audio_control_wndproc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    // Null until WM_NCCREATE has run.
+    let control: Option<&AudioControl> =
+        (GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const AudioControl).as_ref();
+
+    match msg {
+        WM_NCCREATE => {
+            let create = &*(lparam.0 as *const CREATESTRUCTW);
+            SetWindowLongPtrW(hwnd, GWLP_USERDATA, create.lpCreateParams as isize);
+            LRESULT(1) // TRUE
+        }
+
+        WM_PAINT => {
+            let mut ps = PAINTSTRUCT::default();
+            let _hdc = BeginPaint(hwnd, &mut ps);
+            // Drawing...
+            let _ = EndPaint(hwnd, &ps);
+            LRESULT(0)
+        }
+
+        // A trackbar sends WM_HSCROLL to its parent even when vertical; handle both.
+        WM_HSCROLL | WM_VSCROLL => {
+            let mut slider = HWND(lparam.0 as *mut c_void);
+            if slider.0.is_null() {
+                slider = GetDlgItem(Some(hwnd), IDC_AUDIO_SLIDER as i32).unwrap_or_default();
+            }
+
+            if let (Some(control), false) = (control, slider.0.is_null()) {
+              let position = SendMessageW(slider, WM_USER, Some(WPARAM(0)), Some(LPARAM(0))).0 as i32;                // Vertical slider: map 0..100 to 1.0..0.0
+              let volume = 1.0 - (position as f32 / 100.0);
+              control.s_process_controls.set_master_volume(volume);
+            }
+            LRESULT(0)
+        }
+
+        WM_COMMAND => {
+            let id = (wparam.0 & 0xFFFF) as u32;
+            let code = ((wparam.0 >> 16) & 0xFFFF) as u32;
+
+            if id == IDC_AUDIO_MUTE as u32 && code == BN_CLICKED {
+                if let Some(control) = control {
+                    if control.s_process_controls.get_mute().expect("Failed to get mute state").into() {
+                        control.s_process_controls.set_mute(false);
+                    } else {
+                      control.s_process_controls.set_mute(true);
+                    }
+                }
+            }
+            LRESULT(0)
+        }
+
+        _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+    }
 }

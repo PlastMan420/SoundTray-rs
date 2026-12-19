@@ -61,16 +61,16 @@ impl WasapiProcess {
         }
     }
 
-    fn set_master_volume(&mut self, volume: f32) {
+    pub fn set_master_volume(&self, volume: f32) {
       unsafe { self.volume_control.SetMasterVolume(volume, std::ptr::null()) };
     }
-    unsafe fn get_master_volume(&mut self) -> Result<f32, windows::core::Error> {
+    pub unsafe fn get_master_volume(&self) -> Result<f32, windows::core::Error> {
       self.volume_control.GetMasterVolume()
     }
-    unsafe fn set_mute(&mut self, muted: bool) -> Result<(), windows::core::Error> {
+    pub unsafe fn set_mute(&self, muted: bool) -> Result<(), windows::core::Error> {
       self.volume_control.SetMute(muted, std::ptr::null())
     }
-    unsafe fn get_mute(&mut self) -> Result<BOOL, windows::core::Error> {
+    pub unsafe fn get_mute(&self) -> Result<BOOL, windows::core::Error> {
       self.volume_control.GetMute()
     }
 }
