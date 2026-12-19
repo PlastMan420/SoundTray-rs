@@ -1,18 +1,24 @@
 use std::collections::HashMap;
-use std::fmt;
+use std::collections::hash_map::Entry;
 
-use windows::Win32::Media::Audio::{IAudioSessionManager2, IMMDevice, MMDeviceEnumerator, eMultimedia, eRender};
+use windows::Win32::Foundation::{ RECT};
+use windows::Win32::Media::Audio::{IAudioSessionControl2, IAudioSessionEnumerator, IAudioSessionManager2, IMMDevice, ISimpleAudioVolume, MMDeviceEnumerator, eMultimedia, eRender};
 use windows::Win32::System::Com::{CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx};
+use windows::Win32::System::Diagnostics::Debug::OutputDebugStringW;
+use windows::Win32::UI::Controls::SetScrollInfo;
 use windows::Win32::{Foundation::HWND, Media::Audio::IMMDeviceEnumerator};
-use windows::Win32::UI::WindowsAndMessaging::{SetForegroundWindow, ShowWindow, SW_SHOW};
+use windows::Win32::UI::WindowsAndMessaging::{FindWindowW, GetClientRect, GetScrollInfo, GetWindowRect, HWND_TOPMOST, SB_VERT, SCROLLINFO, SIF_PAGE, SIF_POS, SIF_RANGE, SW_SHOW, SWP_NOACTIVATE, SWP_NOZORDER, SWP_SHOWWINDOW, SetForegroundWindow, SetWindowPos, ShowWindow};
+use windows::core::{HSTRING, Interface, w};
 
-use super::audiocontrol::{AudioControl, ProcessInfo, RectPosition, WasapiProcess, AudioControlUi};
+use crate::wasapi_process::{WasapiProcess, get_process_info, is_process_running_by_pid};
 
-pub const TRAY_MARGIN: i32 = 10;
-pub const TRAY_SPACING: i32 = 8;
-pub const CONTROL_WIDTH: i32 = 40;
-pub const CONTROL_HEIGHT: i32 = 225;
-pub const MAX_COLUMNS: usize = 4;
+use super::audiocontrol::{AudioControl, RectPosition};
+
+const MARGIN: i32 = 10;
+const SPACING: i32 = 8;
+const CONTROL_WIDTH: i32 = 40;
+const CONTROL_HEIGHT: i32 = 225;
+const MAX_COLS: i32 = 4;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TrayLayout {
@@ -36,21 +42,9 @@ pub struct PopupPosition {
   pub y: i32,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ProcessManagerError {
-  pub message: &'static str,
-}
-
-impl fmt::Display for ProcessManagerError {
-  fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-      formatter.write_str(self.message)
-  }
-}
-
-impl std::error::Error for ProcessManagerError {}
-
-pub trait AudioSessionProvider {
-  fn enumerate_sessions(&mut self) -> Result<Vec<WasapiProcess>, ProcessManagerError>;
+pub struct RawSession {
+    pub process_id: u32,
+    pub volume_control: ISimpleAudioVolume,
 }
 
 pub trait ProcessTableUi {
@@ -60,22 +54,6 @@ pub trait ProcessTableUi {
   fn update_control(&mut self, process_id: u32);
   fn resize_tray(&mut self, width: i32, height: i32);
   fn set_content_scroll(&mut self, range: ScrollRange);
-}
-
-pub trait ProcessState {
-  fn is_running(&mut self, process_id: u32) -> bool;
-  fn get_process_info(&mut self, process_id: u32) -> ProcessInfo;
-}
-
-pub struct ProcessManager {
-  process_table: HashMap<u32, AudioControl>,
-  audio_device: WasapiAudioManager
-}
-
-impl Default for ProcessManager {
-    fn default() -> Self {
-        Self::new()
-    }
 }
 
 pub struct WasapiAudioManager {
@@ -96,12 +74,19 @@ impl WasapiAudioManager {
   }
 }
 
+pub struct ProcessManager {
+  process_table: HashMap<u32, AudioControl>,
+  audio_device: WasapiAudioManager,
+  h_window: HWND
+}
+
 impl ProcessManager {
-    pub fn new() -> Self {
+    pub fn new(hwindow: HWND) -> Self {
       let audio_device: WasapiAudioManager = WasapiAudioManager::create_audio_devices();
       Self {
         process_table: HashMap::new(),
-        audio_device
+        audio_device,
+        h_window: hwindow
       }
     }
 
@@ -109,120 +94,199 @@ impl ProcessManager {
         self.process_table.len()
     }
 
-    pub fn enumerate_audio_sessions(
-        session_provider: &mut impl AudioSessionProvider,
-    ) -> Result<Vec<WasapiProcess>, ProcessManagerError> {
-        session_provider.enumerate_sessions()
-    }
+fn enumerate_audio_sessions(audio_mgr: &WasapiAudioManager) -> Vec<RawSession> {
+  let session_manager = &audio_mgr.session_manager;
 
-    pub fn update_audio_processes_list(
-        &mut self,
-        session_provider: &mut impl AudioSessionProvider,
-        process_state: &mut impl ProcessState,
-        ui: &mut impl ProcessTableUi,
-    ) -> Result<(), ProcessManagerError> {
-        let enumerated_processes = session_provider.enumerate_sessions()?;
-        self.update_process_table(enumerated_processes, process_state, ui);
-        Ok(())
-    }
+      let sessions = match unsafe { session_manager.GetSessionEnumerator() } {
+          Ok(s) => s,
+          Err(e) => {
+              log::warn!("GetSessionEnumerator failed: {e}");
+              return Vec::new();
+          }
+      };
 
-    pub fn update_process_table(
-        &mut self,
-        enumerated_processes: Vec<WasapiProcess>,
-        process_state: &mut impl ProcessState,
-        ui: &mut impl ProcessTableUi,
-    ) {
-        let dead_processes: Vec<u32> = self
-            .process_table
-            .keys()
-            .copied()
-            .filter(|process_id| !process_state.is_running(*process_id))
-            .collect();
-
-        for process_id in dead_processes {
-            self.process_table.remove(&process_id);
-            ui.remove_control(process_id);
-        }
-
-        for process in enumerated_processes {
-            let process_id = process.process_id;
-
-            if process_id == 0 || self.process_table.contains_key(&process_id) {
-                continue;
+        let count = match unsafe { sessions.GetCount() } {
+            Ok(c) => c,
+            Err(e) => {
+                log::warn!("GetCount failed: {e}");
+                return Vec::new();
             }
+        };
 
-            let process_info = process_state.get_process_info(process_id);
-            let mut process = process;
-            process.process_info = process_info;
+        let mut result = Vec::with_capacity(count.max(0) as usize);
 
-            ui.add_control(process_id);
-            self.process_table
-                .insert(process_id, AudioControl::new(std::rc::Rc::new(std::cell::RefCell::new(process))));
-        }
-
-        self.arrange_tray_window_ui(ui);
-
-        let process_ids: Vec<u32> = self.process_table.keys().copied().collect();
-        for process_id in process_ids {
-            ui.update_control(process_id);
-
-            if let Some(control) = self.process_table.get_mut(&process_id) {
-                let _ = control.update_ui(&mut NoopUi);
+        for i in 0..count {
+            match Self::read_session(&sessions, i) {
+                Ok(session) => result.push(session),
+                Err(e) => log::warn!("audio session {i}: {e}"),
             }
         }
+
+        result
     }
 
-    pub fn arrange_tray_window_ui(&mut self, ui: &mut impl ProcessTableUi) {
-        let layout = Self::compute_tray_layout(self.process_table.len());
-        ui.resize_tray(layout.width, layout.height);
+    fn read_session(
+        sessions: &IAudioSessionEnumerator,
+        index: i32,
+    ) -> windows::core::Result<RawSession> {
+        let control = unsafe { sessions.GetSession(index)? };
 
-        for (index, process_id) in self.process_table.keys().copied().enumerate() {
-            let column = index % layout.columns;
-            let row = index / layout.columns;
-            let x = TRAY_MARGIN + column as i32 * (CONTROL_WIDTH + TRAY_SPACING);
-            let y = TRAY_MARGIN + row as i32 * (CONTROL_HEIGHT + TRAY_SPACING);
+        // Elevate to IAudioSessionControl2 (Windows 7+).
+        let control2: IAudioSessionControl2 = control.cast()?;
+        let process_id = unsafe { control2.GetProcessId()? };
 
-            ui.arrange_control(
-                process_id,
-                RectPosition {
-                    x,
-                    y,
-                    width: CONTROL_WIDTH,
-                    height: CONTROL_HEIGHT,
-                },
-            );
+        let volume_control: ISimpleAudioVolume = control.cast()?;
+
+        Ok(RawSession { process_id, volume_control })
+    }
+
+    /// Accepts handle to tray window
+    pub fn update_audio_processes_list(&mut self, tray_window_hwnd: HWND) {
+        let new_processes = Self::enumerate_audio_sessions(&self.audio_device);
+
+        if new_processes.is_empty() {
+            unsafe { OutputDebugStringW(&HSTRING::from("Enumerated 0 audio sessions.\n")) };
         }
 
-        ui.set_content_scroll(ScrollRange {
-            min: 0,
-            max: (layout.height - 1).max(0),
-            page: layout.height,
-            position: 0,
-        });
+        self.update_process_table(tray_window_hwnd, new_processes);
     }
 
-    pub fn relayout_tray(&mut self, ui: &mut impl ProcessTableUi) {
-        self.arrange_tray_window_ui(ui);
+    /// AudioControl::new takes ownership of the process, so this function should take ownership of the list too:
+    fn update_process_table(&mut self, tray_window_hwnd: HWND, enumerated: Vec<RawSession>) {
+      // Scan for dead processes and remove them.
+      self.process_table
+          .retain(|&pid, _| unsafe { is_process_running_by_pid(pid) });
+
+      // Add new processes.
+      for session in enumerated {
+          let process_id = session.process_id;
+
+          // Filter out the idle/system process.
+          if process_id == 0 {
+              continue;
+          }
+
+          if let Entry::Vacant(slot) = self.process_table.entry(process_id) {
+              let info = match unsafe { get_process_info(process_id) } {
+                  Ok(info) => info,
+                  Err(e) => {
+                      log::warn!("pid {process_id}: {e}");
+                      continue;
+                  }
+              };
+
+              let process = WasapiProcess::new(process_id, info, session.volume_control);
+              // Constructing AudioControl creates its child windows (the C++ Draw()).
+              slot.insert(AudioControl::new(tray_window_hwnd, process));
+          }
+      }
+
+      // Fix layout.
+      self.arrange_tray_window_ui();
+
+      for (pid, control) in self.process_table.iter_mut() {
+          if let Err(e) = unsafe { control.update_ui() } {
+              log::warn!("pid {pid}: update_ui failed");
+          }
+      }
     }
 
-    pub fn compute_tray_layout(process_count: usize) -> TrayLayout {
-        let columns = process_count.max(1).min(MAX_COLUMNS);
-        let rows = ((process_count.max(1) + columns - 1) / columns).max(1);
+    fn arrange_tray_window_ui(&mut self) {
+          let total = self.process_table.len() as i32;
 
-        let width = TRAY_MARGIN * 2
-            + columns as i32 * CONTROL_WIDTH
-            + (columns as i32 - 1) * TRAY_SPACING;
-        let height = TRAY_MARGIN * 2
-            + rows as i32 * CONTROL_HEIGHT
-            + (rows as i32 - 1) * TRAY_SPACING;
+          let cols = total.clamp(1, MAX_COLS);
+          let rows = ((total + cols - 1) / cols).max(1);
 
-        TrayLayout {
-            columns,
-            rows,
-            width,
-            height,
-        }
-    }
+          let tray_width = MARGIN * 2 + cols * CONTROL_WIDTH + (cols - 1) * SPACING;
+          let tray_height = MARGIN * 2 + rows * CONTROL_HEIGHT + (rows - 1) * SPACING;
+
+          // Resize and show the popup.
+          self.compute_tray_window_position_and_display(self.h_window, tray_width, tray_height);
+
+          // Resize the content area.
+          if let Err(e) = unsafe {
+              SetWindowPos(
+                  self.h_window,
+                  None, // ignored because of SWP_NOZORDER
+                  0,
+                  0,
+                  tray_width,
+                  tray_height,
+                  SWP_NOZORDER | SWP_NOACTIVATE,
+              )
+          } {
+              log::warn!("SetWindowPos on tray content failed: {e}");
+          }
+
+          for (index, control) in self.process_table.values_mut().enumerate() {
+              let index = index as i32;
+              let x = MARGIN + (index % cols) * (CONTROL_WIDTH + SPACING);
+              let y = MARGIN + (index / cols) * (CONTROL_HEIGHT + SPACING);
+
+              let coordinates = RectPosition{x, y, width: CONTROL_WIDTH, height: CONTROL_HEIGHT};
+
+              control.set_position(coordinates);
+          }
+
+          self.set_content_scroll(self.h_window, tray_height);
+      }
+
+      fn set_content_scroll(&self, content_window: HWND, content_height: i32) {
+          let mut rc = RECT::default();
+          unsafe {
+              let _ = GetClientRect(content_window, &mut rc);
+          }
+          let visible_height = (rc.bottom - rc.top).max(1);
+
+          let mut si = SCROLLINFO {
+              cbSize: std::mem::size_of::<SCROLLINFO>() as u32,
+              fMask: SIF_RANGE | SIF_PAGE | SIF_POS,
+              nMin: 0,
+              nMax: (content_height - 1).max(0),
+              nPage: visible_height as u32,
+              nPos: 0,
+              ..Default::default()
+          };
+
+          // Preserve the existing scroll position if there is one.
+          let mut old = SCROLLINFO {
+              cbSize: std::mem::size_of::<SCROLLINFO>() as u32,
+              fMask: SIF_POS,
+              ..Default::default()
+          };
+          if unsafe { GetScrollInfo(content_window, SB_VERT, &mut old) }.is_ok() {
+              si.nPos = old.nPos.min((si.nMax - si.nPage as i32 + 1).max(0));
+          }
+
+          unsafe { SetScrollInfo(content_window, SB_VERT, &si, true) };
+      }
+
+     fn compute_tray_window_position_and_display(&mut self, popup: HWND, content_width: i32, content_height: i32) {
+             let taskbar_window = match unsafe { FindWindowW(w!("Shell_TrayWnd"), None) } {
+                 Ok(h) if !h.is_invalid() => h,
+                 _ => return,
+             };
+
+             let mut taskbar = RECT::default();
+             if unsafe { GetWindowRect(taskbar_window, &mut taskbar) }.is_err() {
+                 return;
+             }
+
+             let x = taskbar.right - content_width;
+             let y = taskbar.top - content_height;
+
+             unsafe {
+                 let _ = SetWindowPos(
+                     popup,
+                     Some(HWND_TOPMOST),
+                     x,
+                     y,
+                     content_width,
+                     content_height,
+                     SWP_SHOWWINDOW | SWP_NOACTIVATE,
+                 );
+             }
+         }
 
     pub fn compute_scroll_range(
         content_height: i32,
@@ -260,28 +324,10 @@ impl ProcessManager {
         })
     }
 
-    pub fn show_tray_popup(&self, popup_hwnd: HWND) -> bool {
+    pub fn show_tray_popup(&self) -> bool {
       unsafe {
-        let _ = ShowWindow(popup_hwnd, SW_SHOW);
-        SetForegroundWindow(popup_hwnd).as_bool()
+        let _ = ShowWindow(self.h_window, SW_SHOW);
+        SetForegroundWindow(self.h_window).as_bool()
       }
     }
-
-    pub fn set_volume_from_slider(&mut self, slider: HWND, position: i32) -> bool {
-        let slider_handle = slider.0 as isize;
-        let volume = AudioControl::volume_from_slider_position(position);
-
-        self.process_table
-            .values_mut()
-            .find(|control| control.audio_level_slider == Some(slider_handle))
-            .is_some_and(|control| control.set_volume(volume).is_ok())
-    }
-}
-
-struct NoopUi;
-
-impl AudioControlUi for NoopUi {
-    fn set_slider_position(&mut self, _position: i32) {}
-
-    fn set_mute_icon(&mut self, _muted: bool) {}
 }

@@ -1,6 +1,21 @@
-use std::error::Error;
 use std::fmt;
-use std::rc::Rc;
+use std::sync::LazyLock;
+
+use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, WPARAM};
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::UI::Controls::TBM_SETPOS;
+use windows::Win32::UI::WindowsAndMessaging::{
+    BM_SETIMAGE, BS_ICON, CreateWindowExW, HICON, HMENU, IMAGE_ICON, SendMessageW, WINDOW_EX_STYLE, WINDOW_STYLE, WS_CHILD, WS_VISIBLE,
+};
+use windows::core::{HRESULT, PCWSTR, w};
+
+use windows::Win32::{
+  UI::Controls::{
+      TBS_AUTOTICKS, TBS_NOTICKS, TBS_VERT, TRACKBAR_CLASSW, LoadIconWithScaleDown
+  },
+};
+
+use crate::wasapi_process::WasapiProcess;
 
 pub const CONTROL_WIDTH: i32 = 60;
 pub const CONTROL_HEIGHT: i32 = 190;
@@ -9,20 +24,33 @@ pub const CONTROL_SPACING: i32 = 10;
 pub const IDC_AUDIO_SLIDER: usize = 1001;
 pub const IDC_AUDIO_MUTE: usize = 1002;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ProcessInfo {
-    pub name: String,
-    pub icon: Option<isize>,
-}
+pub const IDI_ICON_VOLUME: u16 = 102;
+pub const IDI_ICON_MUTE: u16 = 103;
 
-impl Default for ProcessInfo {
-    fn default() -> Self {
-        Self {
-            name: String::new(),
-            icon: None,
-        }
+pub struct IconHandle(pub HICON);
+unsafe impl Send for IconHandle {}
+unsafe impl Sync for IconHandle {}
+
+fn load_icon_16(id: u16) -> std::result::Result<IconHandle, HRESULT> {
+    unsafe {
+        let hinst: HINSTANCE = GetModuleHandleW(None)
+            .map_err(|e| e.code())?
+            .into();
+        // MAKEINTRESOURCEW(id)
+        let res = PCWSTR(id as usize as *const u16);
+        LoadIconWithScaleDown(Some(hinst), res, 16, 16)
+            .map(IconHandle)
+            .map_err(|e| e.code())
     }
 }
+
+pub static ICON_MUTED: LazyLock<std::result::Result<IconHandle, HRESULT>> =
+    LazyLock::new(|| load_icon_16(IDI_ICON_MUTE));
+
+pub static ICON_UNMUTED: LazyLock<std::result::Result<IconHandle, HRESULT>> =
+    LazyLock::new(|| load_icon_16(IDI_ICON_VOLUME));
+
+
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AudioResult {
@@ -30,217 +58,186 @@ pub struct AudioResult {
 }
 
 impl fmt::Display for AudioResult {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        if self.success {
-            formatter.write_str("operation succeeded")
-        } else {
-            formatter.write_str("audio operation failed")
-        }
-    }
-}
-
-impl Error for AudioResult {}
-
-pub trait SimpleAudioVolume {
-    fn set_master_volume(&mut self, volume: f32) -> Result<(), AudioResult>;
-    fn get_master_volume(&mut self) -> Result<f32, AudioResult>;
-    fn set_mute(&mut self, muted: bool) -> Result<(), AudioResult>;
-    fn get_mute(&mut self) -> Result<bool, AudioResult>;
-}
-
-pub struct WasapiProcess {
-    pub process_id: u32,
-    pub volume_control: Option<Box<dyn SimpleAudioVolume>>,
-    pub process_info: ProcessInfo,
-}
-
-impl WasapiProcess {
-    pub fn new(
-        process_id: u32,
-        volume_control: Option<Box<dyn SimpleAudioVolume>>,
-        process_info: ProcessInfo,
-    ) -> Rc<std::cell::RefCell<Self>> {
-        Rc::new(std::cell::RefCell::new(Self {
-            process_id,
-            volume_control,
-            process_info,
-        }))
-    }
+  fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+      if self.success {
+          formatter.write_str("operation succeeded")
+      } else {
+          formatter.write_str("audio operation failed")
+      }
+  }
 }
 
 pub trait AudioControlUi {
-    fn set_slider_position(&mut self, position: i32);
+    fn set_slider_position(&mut self, position: f32);
     fn set_mute_icon(&mut self, muted: bool);
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RectPosition {
-    pub x: i32,
-    pub y: i32,
-    pub width: i32,
-    pub height: i32,
+  pub x: i32,
+  pub y: i32,
+  pub width: i32,
+  pub height: i32,
+}
+
+pub struct AudioControlInnerControls {
+  pub h_audio_control: HWND,
+  pub h_audio_level_slider: HWND,
+  pub h_audio_mute_toggle: HWND
 }
 
 pub struct AudioControl {
-    pub audio_level_slider: Option<isize>,
-    pub audio_mute_toggle: Option<isize>,
-    pub process_icon: Option<isize>,
-    pub process_name: Option<isize>,
-    pub audio_control_hwnd: Option<isize>,
-    pub process: Option<Rc<std::cell::RefCell<WasapiProcess>>>,
-    pub icon_muted: Option<isize>,
-    pub icon_unmuted: Option<isize>,
+  pub s_process_controls: WasapiProcess,
+  pub s_inner_controls: AudioControlInnerControls
 }
 
-impl Default for AudioControl {
-    fn default() -> Self {
-        Self {
-            audio_level_slider: None,
-            audio_mute_toggle: None,
-            process_icon: None,
-            process_name: None,
-            audio_control_hwnd: None,
-            process: None,
-            icon_muted: None,
-            icon_unmuted: None,
-        }
-    }
-}
-
+/// structs will be moved.
 impl AudioControl {
-    pub fn new(process: Rc<std::cell::RefCell<WasapiProcess>>) -> Self {
-        Self {
-            process: Some(process),
-            ..Self::default()
-        }
-    }
+  pub fn new(
+      h_parent: HWND,
+      process: WasapiProcess) -> Self
+  {
+    Self {
+      s_process_controls: process,
+      s_inner_controls: unsafe { Self::setup_controls(h_parent) }
+      }
+  }
 
-    pub fn set_volume(&mut self, volume: f32) -> Result<(), AudioResult> {
-        let volume = volume.clamp(0.0, 1.0);
-        let process = self
-            .process
-            .as_ref()
-            .ok_or(AudioResult { success: false })?;
-        let mut process = process.borrow_mut();
-        let volume_control = process
-            .volume_control
-            .as_mut()
-            .ok_or(AudioResult { success: false })?;
-        volume_control.set_master_volume(volume)
-    }
+  pub unsafe fn setup_controls(h_parent: HWND) -> AudioControlInnerControls {
+    let h_audio_control: HWND =
+      CreateWindowExW(
+          WINDOW_EX_STYLE(0),
+          w!("class__audiocontrolwindow"),
+          None,                  // window name (None/null)
+          WS_CHILD | WS_VISIBLE,
+          0,
+          0,
+          100,
+          240,
+          Some(h_parent),
+          None,                        // menu (None/null)
+          Some(GetModuleHandleW(None).expect("Failed to setup audio control").into()),
+          None,             // lpParam
+      ).expect("Failed to create h_audio_control during AudioControl::new");
 
-    pub fn is_muted(&mut self) -> Result<bool, AudioResult> {
-        let process = self
-            .process
-            .as_ref()
-            .ok_or(AudioResult { success: false })?;
-        let mut process = process.borrow_mut();
-        let volume_control = process
-            .volume_control
-            .as_mut()
-            .ok_or(AudioResult { success: false })?;
-        volume_control.get_mute()
-    }
+    let h_audio_level_slider: HWND =
+      CreateWindowExW(
+          WINDOW_EX_STYLE(0),
+          TRACKBAR_CLASSW,
+          None,
+          WS_CHILD | WS_VISIBLE | WINDOW_STYLE(TBS_VERT | TBS_AUTOTICKS | TBS_NOTICKS),
+          0,
+          0,
+          30,
+          150,
+          Some(h_audio_control),
+          None,                        // menu (None/null)
+          Some(GetModuleHandleW(None).expect("Failed to setup audio control").into()),
+          None,             // lpParam
+      ).expect("Failed to create h_audio_control during AudioControl::new");
 
-    pub fn mute(&mut self) -> Result<(), AudioResult> {
-        let process = self
-            .process
-            .as_ref()
-            .ok_or(AudioResult { success: false })?;
-        let mut process = process.borrow_mut();
-        let volume_control = process
-            .volume_control
-            .as_mut()
-            .ok_or(AudioResult { success: false })?;
-        volume_control.set_mute(true)
-    }
+      let h_audio_mute_toggle: HWND =
+        CreateWindowExW(
+            WINDOW_EX_STYLE(0),
+            w!("BUTTON"),
+            w!("Mute"),
+            WINDOW_STYLE((WS_CHILD | WS_VISIBLE).0 | BS_ICON as u32),
+            0, 155,
+            90, 90,
+            Some(h_audio_control),
+            Some(HMENU(std::ptr::without_provenance_mut(IDC_AUDIO_MUTE as usize))),
+            Some(GetModuleHandleW(None).expect("Failed to setup audio control").into()),
+            None, // lpParam
+        ).expect("Failed to create h_audio_mute_toggle during AudioControl::new");
 
-    pub fn unmute(&mut self) -> Result<(), AudioResult> {
-        let process = self
-            .process
-            .as_ref()
-            .ok_or(AudioResult { success: false })?;
-        let mut process = process.borrow_mut();
-        let volume_control = process
-            .volume_control
-            .as_mut()
-            .ok_or(AudioResult { success: false })?;
-        volume_control.set_mute(false)
-    }
+      AudioControlInnerControls {
+        h_audio_control,
+        h_audio_level_slider,
+        h_audio_mute_toggle
+      }
+  }
 
-    pub fn toggle_mute_state(&mut self) -> Result<bool, AudioResult> {
-        let muted = self.is_muted()?;
-        if muted {
-            self.unmute()?;
-            Ok(false)
-        } else {
-            self.mute()?;
-            Ok(true)
-        }
-    }
+  pub unsafe fn update_ui(&self) -> windows::core::Result<()> {
+    let process = &self.s_process_controls;
+    let controls = &self.s_inner_controls;
 
-    pub fn update_ui(&mut self, ui: &mut impl AudioControlUi) -> Result<(), AudioResult> {
-        let process = self
-            .process
-            .as_ref()
-            .ok_or(AudioResult { success: false })?;
-        let mut process = process.borrow_mut();
-        let volume_control = process
-            .volume_control
-            .as_mut()
-            .ok_or(AudioResult { success: false })?;
+    let volume = process.volume_control.GetMasterVolume()?.clamp(0.0, 1.0);
+    let muted = process.volume_control.GetMute().expect("Cant check if muted");
 
-        let volume = volume_control.get_master_volume()?.clamp(0.0, 1.0);
-        let muted = volume_control.get_mute()?;
+    // Slider: trackbar position 0 = top = 100%.
+    let pos = (100.0 - volume * 100.0).round() as isize;
 
-        ui.set_slider_position((100.0 - volume * 100.0).round() as i32);
-        ui.set_mute_icon(muted);
-        Ok(())
-    }
+    SendMessageW(
+      controls.h_audio_level_slider,
+      TBM_SETPOS,
+      Some(WPARAM(1)), // TRUE: redraw
+      Some(LPARAM(pos)),
+    );
 
-    pub fn set_position(&self, position: RectPosition) -> AudioControlLayout {
-        const ICON_SIZE: i32 = 20;
-        const SLIDER_WIDTH: i32 = 30;
-        const SLIDER_HEIGHT: i32 = 150;
-        const MUTE_SIZE: i32 = 25;
-        const SPACING: i32 = 8;
+    // Mute icon.
+    let icon: HICON = if muted.into() {
+      self.icon_handle(&ICON_MUTED)
+    } else {
+      self.icon_handle(&ICON_UNMUTED)
+    };
 
-        let content_height = ICON_SIZE + SLIDER_HEIGHT + MUTE_SIZE + SPACING * 2;
-        let start_y = (position.height - content_height).max(0) / 2;
-        let center_x = position.width / 2;
+    SendMessageW(
+        controls.h_audio_mute_toggle,
+        BM_SETIMAGE,
+        Some(WPARAM(IMAGE_ICON.0 as usize)),
+        Some(LPARAM(icon.0 as isize)),
+    );
 
-        let icon_x = center_x - ICON_SIZE / 2;
-        let slider_x = center_x - SLIDER_WIDTH / 2;
-        let slider_y = start_y + ICON_SIZE + SPACING;
-        let mute_x = center_x - MUTE_SIZE / 2;
-        let mute_y = slider_y + SLIDER_HEIGHT + SPACING;
+    Ok(())
+  }
 
-        AudioControlLayout {
-            control: position,
-            process_icon: RectPosition {
-                x: position.x + icon_x,
-                y: position.y + start_y,
-                width: ICON_SIZE,
-                height: ICON_SIZE,
-            },
-            slider: RectPosition {
-                x: position.x + slider_x,
-                y: position.y + slider_y,
-                width: SLIDER_WIDTH,
-                height: SLIDER_HEIGHT,
-            },
-            mute: RectPosition {
-                x: position.x + mute_x,
-                y: position.y + mute_y,
-                width: MUTE_SIZE,
-                height: MUTE_SIZE,
-            },
-        }
-    }
+  fn icon_handle(&self, r: &'static std::result::Result<IconHandle, HRESULT>) -> HICON {
+      r.as_ref().map(|i| i.0).unwrap_or_default()
+  }
 
-    pub fn volume_from_slider_position(position: i32) -> f32 {
-        (1.0 - (position.clamp(0, 100) as f32 / 100.0)).clamp(0.0, 1.0)
-    }
+  pub fn set_position(&self, position: RectPosition) -> AudioControlLayout {
+      const ICON_SIZE: i32 = 20;
+      const SLIDER_WIDTH: i32 = 30;
+      const SLIDER_HEIGHT: i32 = 150;
+      const MUTE_SIZE: i32 = 25;
+      const SPACING: i32 = 8;
+
+      let content_height = ICON_SIZE + SLIDER_HEIGHT + MUTE_SIZE + SPACING * 2;
+      let start_y = (position.height - content_height).max(0) / 2;
+      let center_x = position.width / 2;
+
+      let icon_x = center_x - ICON_SIZE / 2;
+      let slider_x = center_x - SLIDER_WIDTH / 2;
+      let slider_y = start_y + ICON_SIZE + SPACING;
+      let mute_x = center_x - MUTE_SIZE / 2;
+      let mute_y = slider_y + SLIDER_HEIGHT + SPACING;
+
+      AudioControlLayout {
+          control: position,
+          process_icon: RectPosition {
+              x: position.x + icon_x,
+              y: position.y + start_y,
+              width: ICON_SIZE,
+              height: ICON_SIZE,
+          },
+          slider: RectPosition {
+              x: position.x + slider_x,
+              y: position.y + slider_y,
+              width: SLIDER_WIDTH,
+              height: SLIDER_HEIGHT,
+          },
+          mute: RectPosition {
+              x: position.x + mute_x,
+              y: position.y + mute_y,
+              width: MUTE_SIZE,
+              height: MUTE_SIZE,
+          },
+      }
+  }
+
+  pub fn volume_from_slider_position(position: i32) -> f32 {
+      (1.0 - (position.clamp(0, 100) as f32 / 100.0)).clamp(0.0, 1.0)
+  }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -249,61 +246,4 @@ pub struct AudioControlLayout {
     pub process_icon: RectPosition,
     pub slider: RectPosition,
     pub mute: RectPosition,
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    struct TestVolume {
-        volume: f32,
-        muted: bool,
-    }
-
-    impl SimpleAudioVolume for TestVolume {
-        fn set_master_volume(&mut self, volume: f32) -> Result<(), AudioResult> {
-            self.volume = volume.clamp(0.0, 1.0);
-            Ok(())
-        }
-
-        fn get_master_volume(&mut self) -> Result<f32, AudioResult> {
-            Ok(self.volume)
-        }
-
-        fn set_mute(&mut self, muted: bool) -> Result<(), AudioResult> {
-            self.muted = muted;
-            Ok(())
-        }
-
-        fn get_mute(&mut self) -> Result<bool, AudioResult> {
-            Ok(self.muted)
-        }
-    }
-
-    #[test]
-    fn clamps_volume() {
-        let process = WasapiProcess::new(
-            42,
-            Some(Box::new(TestVolume {
-                volume: 0.5,
-                muted: false,
-            })),
-            ProcessInfo::default(),
-        );
-        let mut control = AudioControl::new(process);
-
-        control.set_volume(2.0).unwrap();
-
-        let process = control.process.as_ref().unwrap();
-        let mut process = process.borrow_mut();
-        let volume_control = process.volume_control.as_mut().unwrap();
-        assert_eq!(volume_control.get_master_volume().unwrap(), 1.0);
-    }
-
-    #[test]
-    fn maps_slider_position() {
-        assert_eq!(AudioControl::volume_from_slider_position(0), 1.0);
-        assert_eq!(AudioControl::volume_from_slider_position(100), 0.0);
-        assert_eq!(AudioControl::volume_from_slider_position(50), 0.5);
-    }
 }

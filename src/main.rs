@@ -4,7 +4,9 @@ use std::cell::{Cell, RefCell};
 
 use windows::{
     Win32::{
-      Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, RECT, WPARAM}, Graphics::Gdi::{BeginPaint, COLOR_WINDOW, EndPaint, GetSysColorBrush, PAINTSTRUCT}, System::LibraryLoader::GetModuleHandleW,       UI::WindowsAndMessaging::{CS_HREDRAW, CS_VREDRAW, CreateWindowExW, DefWindowProcW, DestroyWindow, DialogBoxParamW, DispatchMessageW, EndDialog, GetClientRect, GetMessageW, HACCEL, HICON, HWND_MESSAGE, IDC_ARROW, LoadAcceleratorsW, LoadCursorW, LoadIconW, MB_ICONERROR, MB_OK, MSG, MessageBoxW, PostQuitMessage, RegisterClassExW, SW_HIDE, SWP_NOZORDER, SendMessageW, SetWindowPos, ShowWindow, TranslateAcceleratorW, TranslateMessage, WA_INACTIVE, WINDOW_EX_STYLE, WINDOW_STYLE, WM_ACTIVATE, WM_APP, WM_COMMAND, WM_DESTROY, WM_HOTKEY, WM_INITDIALOG, WM_LBUTTONUP, WM_PAINT, WM_SIZE, WM_USER, WM_VSCROLL, WNDCLASSEXW, WNDPROC, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP},
+      Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, RECT, WPARAM}, Graphics::Gdi::{BeginPaint, COLOR_WINDOW, EndPaint, GetSysColorBrush, PAINTSTRUCT},
+      System::LibraryLoader::GetModuleHandleW,
+      UI::WindowsAndMessaging::{CS_HREDRAW, CS_VREDRAW, CreateWindowExW, DefWindowProcW, DestroyWindow, DialogBoxParamW, DispatchMessageW, EndDialog, GetClientRect, GetMessageW, HACCEL, HICON, HWND_MESSAGE, IDC_ARROW, LoadAcceleratorsW, LoadCursorW, LoadIconW, MB_ICONERROR, MB_OK, MSG, MessageBoxW, PostQuitMessage, RegisterClassExW, SWP_NOZORDER, SendMessageW, SetWindowPos, TranslateAcceleratorW, TranslateMessage, WINDOW_EX_STYLE, WINDOW_STYLE, WM_ACTIVATE, WM_APP, WM_COMMAND, WM_DESTROY, WM_HOTKEY, WM_INITDIALOG, WM_LBUTTONUP, WM_PAINT, WM_SIZE, WM_USER, WM_VSCROLL, WNDCLASSEXW, WNDPROC, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP},
     }, core::{Error, GUID, PCWSTR, w},
 };
 use windows::Win32::System::Com::{CoUninitialize};
@@ -13,10 +15,12 @@ use windows::Win32::UI::Shell::{
     NIM_ADD, NIM_SETVERSION, NOTIFYICONDATAW, NOTIFYICON_VERSION_4,
 };
 
+mod wasapi_process;
 mod processmgr;
 mod audiocontrol;
 mod config;
 mod hotkeydialog;
+mod logger;
 
 use processmgr::ProcessManager;
 use hotkeydialog:: create_hotkey_window;
@@ -43,11 +47,11 @@ const TRAY_GUID: GUID = GUID::from_values(
 );
 
 thread_local! {
-    pub static C_PROCESS_MANAGER: RefCell<ProcessManager> = RefCell::new(ProcessManager::new());
-    static C_INSTANCE: Cell<HINSTANCE> = Cell::new(HINSTANCE::default());
-    static C_MAIN_WINDOW: Cell<HWND> = Cell::new(HWND::default());
-    static C_TRAY_POPUP: Cell<HWND> = Cell::new(HWND::default());
-    static C_TRAY_CONTENT: Cell<HWND> = Cell::new(HWND::default());
+  static C_PROCESS_MANAGER: RefCell<Option<ProcessManager>> = const { RefCell::new(None) };
+  static C_INSTANCE: Cell<HINSTANCE> = Cell::new(HINSTANCE::default());
+  static C_MAIN_WINDOW: Cell<HWND> = Cell::new(HWND::default());
+  static C_TRAY_POPUP: Cell<HWND> = Cell::new(HWND::default());
+  static C_TRAY_CONTENT: Cell<HWND> = Cell::new(HWND::default());
 }
 
 fn main() -> windows::core::Result<()> {
@@ -66,6 +70,8 @@ fn main() -> windows::core::Result<()> {
       C_MAIN_WINDOW.with(|window| window.set(h_main_window));
       C_TRAY_POPUP.with(|window| window.set(h_tray_window));
 
+      init_process_manager(h_tray_window);
+
       // event loop
       let mut msg = MSG::default();
       let h_accel_table: HACCEL =
@@ -83,6 +89,11 @@ fn main() -> windows::core::Result<()> {
 
 
     Ok(())
+}
+
+/// Accepts tray popup window handle.
+pub fn init_process_manager(hwnd: HWND) {
+  C_PROCESS_MANAGER.with(|c| *c.borrow_mut() = Some(ProcessManager::new(hwnd)));
 }
 
 pub fn register_main_window_class(
@@ -137,22 +148,24 @@ pub unsafe extern "system" fn wnd_proc(
         WM_TRAY_CALLBACK => {
             let event = loword(lparam.0 as usize) as u32;
             if matches!(event, WM_LBUTTONUP | NIN_SELECT) {
-              C_TRAY_POPUP.with(|popup| {
-                  C_PROCESS_MANAGER.with(|pm| {
-                      pm.borrow_mut().show_tray_popup(popup.get());
-                  });
+              C_PROCESS_MANAGER.with(|pm| {
+                  if let Ok(mut guard) = pm.try_borrow_mut() {
+                      if let Some(pm) = guard.as_mut() {
+                          pm.show_tray_popup();
+                      }
+                  }
               });
             }
             LRESULT(0)
         }
         WM_HOTKEY => {
-            if wparam.0 == ID_HOTKEY_EXPAND {
-              C_TRAY_POPUP.with(|popup| {
-                  C_PROCESS_MANAGER.with(|pm| {
-                      pm.borrow_mut().show_tray_popup(popup.get());
-                  });
-              });
-            }
+          C_PROCESS_MANAGER.with(|pm| {
+              if let Ok(mut guard) = pm.try_borrow_mut() {
+                  if let Some(pm) = guard.as_mut() {
+                      pm.show_tray_popup();
+                  }
+              }
+          });
             LRESULT(0)
         }
         WM_PAINT => {
@@ -179,10 +192,16 @@ pub unsafe extern "system" fn popup_wnd_proc(
 ) -> LRESULT {
     match message {
         WM_ACTIVATE => {
-            if loword(wparam.0) as u32 == WA_INACTIVE {
-                let _ = unsafe { ShowWindow(window, SW_HIDE) };
-            }
-            unsafe { DefWindowProcW(window, message, wparam, lparam) }
+          C_TRAY_POPUP.with(|popup| {
+              C_PROCESS_MANAGER.with(|pm| {
+                  if let Ok(mut guard) = pm.try_borrow_mut() {
+                      if let Some(pm) = guard.as_mut() {
+                        pm.update_audio_processes_list(popup.get())
+                      }
+                  }
+              });
+          });
+          unsafe { DefWindowProcW(window, message, wparam, lparam) }
         }
         WM_SIZE => {
             C_TRAY_CONTENT.with(|content| {
@@ -211,14 +230,16 @@ pub unsafe extern "system" fn popup_wnd_proc(
         WM_VSCROLL => {
           let slider = HWND(lparam.0 as _);
           if !slider.0.is_null() {
-                let position = unsafe { SendMessageW(slider, WM_USER, None, None) }.0 as i32;
-                C_PROCESS_MANAGER.with(|manager| {
-                    manager
-                        .borrow_mut()
-                        .set_volume_from_slider(slider, position);
-                });
-            }
-            LRESULT(0)
+            let position = unsafe { SendMessageW(slider, WM_USER, None, None) }.0 as i32;
+              C_PROCESS_MANAGER.with(|pm| {
+                  if let Ok(mut guard) = pm.try_borrow_mut() {
+                      if let Some(pm) = guard.as_mut() {
+                          pm.show_tray_popup();
+                      }
+                  }
+              });
+          }
+          LRESULT(0)
         }
         WM_COMMAND => {
             match loword(wparam.0) {
