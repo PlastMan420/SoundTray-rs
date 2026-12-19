@@ -80,18 +80,21 @@ pub unsafe extern "system" fn popup_wnd_proc(
     lparam: LPARAM,
 ) -> LRESULT {
     match message {
-        WM_ACTIVATE => {
-          C_TRAY_POPUP.with(|popup| {
-              C_PROCESS_MANAGER.with(|pm| {
-                  if let Ok(mut guard) = pm.try_borrow_mut() {
-                      if let Some(pm) = guard.as_mut() {
-                        pm.update_audio_processes_list(popup.get())
+      WM_ACTIVATE => {
+          let activated = (wparam.0 & 0xFFFF) != 0; // WA_INACTIVE is 0
+          if activated {
+              C_TRAY_POPUP.with(|popup| {
+                  C_PROCESS_MANAGER.with(|pm| {
+                      if let Ok(mut guard) = pm.try_borrow_mut() {
+                          if let Some(pm) = guard.as_mut() {
+                              pm.update_audio_processes_list(popup.get());
+                          }
                       }
-                  }
+                  });
               });
-          });
+          }
           unsafe { DefWindowProcW(window, message, wparam, lparam) }
-        }
+      }
         WM_SIZE => {
             C_TRAY_CONTENT.with(|content| {
                 let content = content.get();
@@ -132,22 +135,22 @@ pub unsafe extern "system" fn popup_wnd_proc(
         }
         WM_COMMAND => {
             match loword(wparam.0) {
-                IDM_ABOUT => {
-                    C_INSTANCE.with(|instance| {
-                        let result = unsafe {
-                            DialogBoxParamW(
-                                Some(instance.get()),
-                                resource_name(IDD_ABOUTBOX),
-                                Some(window),
-                                Some(about_dialog_proc),
-                                LPARAM(0),
-                            )
-                        };
-                        if result == -1 {
-                            show_ui_error(w!("Could not open the About dialog."));
-                        }
-                    });
-                }
+                // IDM_ABOUT => {
+                //     C_INSTANCE.with(|instance| {
+                //         let result = unsafe {
+                //             DialogBoxParamW(
+                //                 Some(instance.get()),
+                //                 resource_name(IDD_ABOUTBOX),
+                //                 Some(window),
+                //                 Some(about_dialog_proc),
+                //                 LPARAM(0),
+                //             )
+                //         };
+                //         if result == -1 {
+                //             show_ui_error(w!("Could not open the About dialog."));
+                //         }
+                //     });
+                // }
                 IDM_HOTKEY => {
                     let result = C_INSTANCE.with(|instance| {
                         C_MAIN_WINDOW.with(|main| create_hotkey_window(instance.get(), Some(main.get())))

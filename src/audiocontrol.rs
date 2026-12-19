@@ -4,7 +4,15 @@ use std::ffi::c_void;
 
 use windows::{
     Win32::{
-      Foundation::{COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, WPARAM}, Graphics::Gdi::{BeginPaint, CreateSolidBrush, EndPaint, PAINTSTRUCT}, System::LibraryLoader::GetModuleHandleW, UI::WindowsAndMessaging::{BM_SETIMAGE, BN_CLICKED, BS_ICON, CREATESTRUCTW, CS_HREDRAW, CS_VREDRAW, CreateWindowExW, DefWindowProcW, GWLP_USERDATA, GetDlgItem, GetWindowLongPtrW, HICON, HMENU, IDC_ARROW, IMAGE_ICON, LoadCursorW, SendMessageW, SetWindowLongPtrW, WINDOW_EX_STYLE, WINDOW_STYLE, WM_COMMAND, WM_PAINT, WNDCLASSEXW, WS_CHILD, WS_VISIBLE},
+        Foundation::{COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, WPARAM},
+        Graphics::Gdi::{BeginPaint, CreateSolidBrush, EndPaint, PAINTSTRUCT},
+        System::LibraryLoader::GetModuleHandleW,
+        UI::WindowsAndMessaging::{
+            BM_SETIMAGE, BN_CLICKED, BS_ICON, CS_HREDRAW, CS_VREDRAW, CreateWindowExW,
+            DefWindowProcW, GWLP_USERDATA, GetDlgItem, GetWindowLongPtrW, HICON, HMENU, IDC_ARROW,
+            IMAGE_ICON, LoadCursorW, SendMessageW, WINDOW_EX_STYLE, WINDOW_STYLE, WM_COMMAND,
+            WM_PAINT, WNDCLASSEXW, WS_CHILD, WS_VISIBLE,
+        },
     }, core::{ HRESULT, PCWSTR, w},
 };
 use windows::Win32::UI::WindowsAndMessaging::{WM_HSCROLL, WM_VSCROLL, WM_USER};
@@ -285,14 +293,11 @@ unsafe extern "system" fn audio_control_wndproc(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
-    // Null until WM_NCCREATE has run.
     let control: Option<&AudioControl> =
         (GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const AudioControl).as_ref();
 
     match msg {
         WM_NCCREATE => {
-            let create = &*(lparam.0 as *const CREATESTRUCTW);
-            SetWindowLongPtrW(hwnd, GWLP_USERDATA, create.lpCreateParams as isize);
             LRESULT(1) // TRUE
         }
 

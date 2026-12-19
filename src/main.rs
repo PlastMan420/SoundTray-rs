@@ -4,11 +4,8 @@ use std::cell::{Cell, RefCell};
 
 use windows::{
     Win32::{
-      Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, WPARAM},
-      Graphics::Gdi::{BeginPaint, COLOR_WINDOW, EndPaint, GetSysColorBrush, PAINTSTRUCT},
-      System::LibraryLoader::GetModuleHandleW,
-      UI::WindowsAndMessaging::{CS_HREDRAW, CS_VREDRAW, CreateWindowExW, DefWindowProcW, DispatchMessageW, EndDialog, GetMessageW, HACCEL, HICON, HWND_MESSAGE, IDC_ARROW, LoadAcceleratorsW, LoadCursorW, LoadIconW, MB_ICONERROR, MB_OK, MSG, MessageBoxW, PostQuitMessage, RegisterClassExW, TranslateAcceleratorW, TranslateMessage, WINDOW_EX_STYLE, WINDOW_STYLE, WM_APP, WM_COMMAND, WM_DESTROY, WM_HOTKEY, WM_INITDIALOG, WM_LBUTTONUP, WM_PAINT, WNDCLASSEXW, WNDPROC},
-    }, core::{Error, GUID, PCWSTR, w},
+      Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, WPARAM}, Graphics::Gdi::{BeginPaint, COLOR_WINDOW, EndPaint, GetSysColorBrush, PAINTSTRUCT}, System::{Diagnostics::Debug::OutputDebugStringW, LibraryLoader::GetModuleHandleW}, UI::WindowsAndMessaging::{CS_HREDRAW, CS_VREDRAW, CreateWindowExW, DefWindowProcW, DispatchMessageW, EndDialog, GetMessageW, HACCEL, HICON, HWND_MESSAGE, IDC_ARROW, LoadAcceleratorsW, LoadCursorW, LoadIconW, MB_ICONERROR, MB_OK, MSG, MessageBoxW, PostQuitMessage, RegisterClassExW, TranslateAcceleratorW, TranslateMessage, WINDOW_EX_STYLE, WINDOW_STYLE, WM_APP, WM_COMMAND, WM_DESTROY, WM_HOTKEY, WM_INITDIALOG, WM_LBUTTONUP, WM_PAINT, WNDCLASSEXW, WNDPROC},
+    }, core::{Error, GUID, HSTRING, PCWSTR, w},
 };
 use windows::Win32::System::Com::{CoUninitialize};
 use windows::Win32::UI::Shell::NIN_SELECT;
@@ -56,6 +53,12 @@ thread_local! {
 }
 
 fn main() -> windows::core::Result<()> {
+  std::panic::set_hook(Box::new(|info| {
+      let msg = format!("PANIC: {info}\n{}\n", std::backtrace::Backtrace::force_capture());
+      unsafe { OutputDebugStringW(&HSTRING::from(msg.as_str())) };
+      let _ = std::fs::write("panic.log", msg); // handy if you have no debugger/DebugView
+  }));
+
     unsafe {
       let h_instance = GetModuleHandleW(None)?;
 
@@ -181,8 +184,7 @@ unsafe extern "system" fn about_dialog_proc(
     }
 }
 
-fn loword(value: usize) -> u16 {
-    value as u16
+fn loword(value: usize) -> u16 {    value as u16
 }
 
 fn show_ui_error(message: PCWSTR) {
