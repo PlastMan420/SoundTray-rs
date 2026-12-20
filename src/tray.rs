@@ -1,6 +1,6 @@
 use windows::{Win32::{Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, RECT, WPARAM}, Graphics::Gdi::{BeginPaint, COLOR_WINDOW, EndPaint, GetSysColorBrush, PAINTSTRUCT}, System::LibraryLoader::GetModuleHandleW, UI::{Shell::{NIF_GUID, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIIF_LARGE_ICON, NIIF_USER, NIM_ADD, NIM_SETVERSION, NOTIFYICON_VERSION_4, NOTIFYICONDATAW, Shell_NotifyIconW}, WindowsAndMessaging::{CS_HREDRAW, CS_VREDRAW, CreateWindowExW, DefWindowProcW, DestroyWindow, DialogBoxParamW, GetClientRect, IDC_ARROW, LoadCursorW, LoadIconW, PostQuitMessage, SWP_NOZORDER, SendMessageW, SetWindowPos, WM_USER, WNDCLASSEXW, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP}}}, core::{PCWSTR, w}};
 
-use crate::{C_INSTANCE, C_MAIN_WINDOW, C_PROCESS_MANAGER, C_TRAY_CONTENT, C_TRAY_POPUP, IDC_SOUNDTRAY, IDD_ABOUTBOX, IDI_SMALL, IDI_SOUNDTRAY, TRAY_GUID, TRAY_WINDOW_CLASS, WM_TRAY_CALLBACK, hotkeydialog::create_hotkey_window, load_resource_icon, loword, register_window_class, resource_name, show_ui_error};
+use crate::{C_INSTANCE, C_MAIN_WINDOW, C_PROCESS_MANAGER, C_TRAY_CONTENT, C_TRAY_POPUP, IDC_SOUNDTRAY, IDD_ABOUTBOX, IDI_SMALL, IDI_SOUNDTRAY, LowordExt, TRAY_GUID, TRAY_WINDOW_CLASS, WM_TRAY_CALLBACK, hotkeydialog::create_hotkey_window, load_resource_icon, register_window_class, resource_name, show_ui_error};
 
 pub fn init_tray(h_main_window: HWND) -> HWND {
   let h_instance = unsafe { GetModuleHandleW(None).expect("Failed to get program instance") };
@@ -61,12 +61,12 @@ pub fn register_tray_window_class(
       style: CS_HREDRAW | CS_VREDRAW,
       lpfnWndProc: Some(popup_wnd_proc),
       hInstance: instance,
-      hIcon: load_resource_icon(instance, IDI_SOUNDTRAY)?,
+      hIcon: unsafe { load_resource_icon(instance, IDI_SOUNDTRAY) }?,
       hCursor: unsafe { LoadCursorW(None, IDC_ARROW)? },
       hbrBackground: unsafe { GetSysColorBrush(COLOR_WINDOW) },
       lpszMenuName: resource_name(IDC_SOUNDTRAY),
       lpszClassName: TRAY_WINDOW_CLASS,
-      hIconSm: load_resource_icon(instance, IDI_SMALL)?,
+      hIconSm: unsafe { load_resource_icon(instance, IDI_SMALL) }?,
       ..Default::default()
   };
 
@@ -134,7 +134,7 @@ pub unsafe extern "system" fn popup_wnd_proc(
           LRESULT(0)
         }
         WM_COMMAND => {
-            match loword(wparam.0) {
+            match wparam.0.loword() {
                 // IDM_ABOUT => {
                 //     C_INSTANCE.with(|instance| {
                 //         let result = unsafe {

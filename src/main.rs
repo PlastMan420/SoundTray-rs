@@ -17,11 +17,12 @@ mod hotkeydialog;
 mod logger;
 mod tray;
 mod com;
+mod resources;
 
 use processmgr::ProcessManager;
 use hotkeydialog:: create_hotkey_window;
 
-use crate::{audiocontrol::register_control_window_class, com::Com, logger::{ApplicationError, initialize_logging}, tray::{init_tray, register_tray_window_class}};
+use crate::{audiocontrol::register_control_window_class, com::Com, logger::{ApplicationError, initialize_logging}, resources::{load_resource_icon, resource_name}, tray::{init_tray, register_tray_window_class}};
 
 const MAIN_WINDOW_CLASS: PCWSTR = w!("soundtray__mainwindow");
 const TRAY_WINDOW_CLASS: PCWSTR = w!("soundtray__childwindow");
@@ -43,6 +44,22 @@ const TRAY_GUID: GUID = GUID::from_values(
     0x5678,
     [0x12, 0x34, 0x56, 0x78, 0x9A, 0xBC, 0xDE, 0xF0],
 );
+
+pub trait LowordExt {
+  fn loword(self) -> u32;
+}
+
+impl LowordExt for isize {
+  fn loword(self) -> u32 {
+    self as u16 as u32
+  }
+}
+
+impl LowordExt for usize {
+  fn loword(self) -> u32 {
+    self as u16 as u32
+  }
+}
 
 thread_local! {
   static C_PROCESS_MANAGER: RefCell<Option<ProcessManager>> = const { RefCell::new(None) };
@@ -115,12 +132,12 @@ pub fn register_main_window_class(
         style: CS_HREDRAW | CS_VREDRAW,
         lpfnWndProc: window_proc,
         hInstance: instance,
-        hIcon: load_resource_icon(instance, IDI_SOUNDTRAY)?,
+        hIcon: unsafe { load_resource_icon(instance, IDI_SOUNDTRAY) }?,
         hCursor: unsafe { LoadCursorW(None, IDC_ARROW)? },
         hbrBackground: unsafe { GetSysColorBrush(COLOR_WINDOW) },
         lpszMenuName: resource_name(IDC_SOUNDTRAY),
         lpszClassName: MAIN_WINDOW_CLASS,
-        hIconSm: load_resource_icon(instance, IDI_SMALL)?,
+        hIconSm: unsafe { load_resource_icon(instance, IDI_SMALL) }?,
         ..Default::default()
     };
 
@@ -133,9 +150,11 @@ pub unsafe extern "system" fn wnd_proc(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
+  // - wParam: Contains the notification icon identifier (uID), or the icon ID depending on the notification version.
+  // - lParam: Contains the mouse or keyboard event (WM_LBUTTONUP, WM_RBUTTONUP, WM_CONTEXTMENU, etc.).
     match message {
         WM_TRAY_CALLBACK => {
-            let event = loword(lparam.0 as usize) as u32;
+            let event = lparam.0.loword();
             if matches!(event, WM_LBUTTONUP | NIN_SELECT) {
               C_PROCESS_MANAGER.with(|pm| {
                   if let Ok(mut guard) = pm.try_borrow_mut() {
@@ -173,37 +192,10 @@ pub unsafe extern "system" fn wnd_proc(
     }
 }
 
-unsafe extern "system" fn about_dialog_proc(
-    dialog: HWND,
-    message: u32,
-    wparam: WPARAM,
-    _lparam: LPARAM,
-) -> isize {
-    match message {
-        WM_INITDIALOG => 1,
-        WM_COMMAND if matches!(loword(wparam.0) as usize, IDOK_ID | IDCANCEL_ID) => {
-            let _ = unsafe { EndDialog(dialog, loword(wparam.0) as isize) };
-            1
-        }
-        _ => 0,
-    }
-}
-
-fn loword(value: usize) -> u16 {    value as u16
-}
-
 fn show_ui_error(message: PCWSTR) {
     unsafe {
         MessageBoxW(None, message, w!("SoundTray"), MB_OK | MB_ICONERROR);
     }
-}
-
-fn load_resource_icon(instance: HINSTANCE, resource_id: u16) -> windows::core::Result<HICON> {
-    unsafe { LoadIconW(Some(instance), resource_name(resource_id)) }
-}
-
-fn resource_name(resource_id: u16) -> PCWSTR {
-    PCWSTR(resource_id as usize as *const u16)
 }
 
 pub fn create_main_window(instance: HINSTANCE) -> windows::core::Result<HWND> {

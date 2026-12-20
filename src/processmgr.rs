@@ -3,7 +3,7 @@ use std::collections::hash_map::Entry;
 
 use windows::Win32::Foundation::{ RECT};
 use windows::Win32::Media::Audio::{IAudioSessionControl2, IAudioSessionEnumerator, IAudioSessionManager2, IMMDevice, ISimpleAudioVolume, MMDeviceEnumerator, eMultimedia, eRender};
-use windows::Win32::System::Com::{CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx};
+use windows::Win32::System::Com::{CLSCTX_ALL, CoCreateInstance};
 use windows::Win32::System::Diagnostics::Debug::OutputDebugStringW;
 use windows::Win32::UI::Controls::SetScrollInfo;
 use windows::Win32::{Foundation::HWND, Media::Audio::IMMDeviceEnumerator};
