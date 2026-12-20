@@ -10,6 +10,7 @@ use windows::Win32::{Foundation::HWND, Media::Audio::IMMDeviceEnumerator};
 use windows::Win32::UI::WindowsAndMessaging::{FindWindowW, GetClientRect, GetScrollInfo, GetWindowRect, HWND_TOPMOST, SB_VERT, SCROLLINFO, SIF_PAGE, SIF_POS, SIF_RANGE, SW_SHOW, SWP_NOACTIVATE, SWP_NOZORDER, SWP_SHOWWINDOW, SetForegroundWindow, SetWindowPos, ShowWindow};
 use windows::core::{HSTRING, Interface, w};
 
+use crate::logger::ApplicationError;
 use crate::wasapi_process::{WasapiProcess, get_process_info, is_process_running_by_pid};
 
 use super::audiocontrol::{AudioControl, RectPosition};
@@ -63,14 +64,12 @@ pub struct WasapiAudioManager {
 }
 
 impl WasapiAudioManager {
-  pub fn create_audio_devices() -> WasapiAudioManager {
-    let h_coinit = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+  pub unsafe fn create_audio_devices() -> Result<WasapiAudioManager, ApplicationError> {
+    let device_enumerator: IMMDeviceEnumerator = CoCreateInstance::<_, IMMDeviceEnumerator>(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
+    let device: IMMDevice = device_enumerator.GetDefaultAudioEndpoint(eRender, eMultimedia)?;
+    let session_manager: IAudioSessionManager2 = device.Activate(CLSCTX_ALL, None)?;
 
-    let device_enumerator: IMMDeviceEnumerator = unsafe { CoCreateInstance::<_, IMMDeviceEnumerator>(&MMDeviceEnumerator, None, CLSCTX_ALL).expect("Failed to create COM object") };
-    let device: IMMDevice = unsafe { device_enumerator.GetDefaultAudioEndpoint(eRender, eMultimedia).expect("Failed to create audio device.") };
-    let session_manager: IAudioSessionManager2 = unsafe { device.Activate(CLSCTX_ALL, None).expect("Failed to init session manager.") };
-
-    WasapiAudioManager {device_enumerator, device, session_manager}
+    Ok(WasapiAudioManager {device_enumerator, device, session_manager})
   }
 }
 
@@ -81,13 +80,13 @@ pub struct ProcessManager {
 }
 
 impl ProcessManager {
-    pub fn new(hwindow: HWND) -> Self {
-      let audio_device: WasapiAudioManager = WasapiAudioManager::create_audio_devices();
-      Self {
+    pub fn new(hwindow: HWND) -> Result<Self, ApplicationError> {
+      let audio_device: WasapiAudioManager = unsafe { WasapiAudioManager::create_audio_devices() }?;
+      Ok(Self {
         process_table: HashMap::new(),
         audio_device,
         h_window: hwindow
-      }
+      })
     }
 
     pub fn process_count(&self) -> usize {

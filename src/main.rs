@@ -7,7 +7,6 @@ use windows::{
       Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, WPARAM}, Graphics::Gdi::{BeginPaint, COLOR_WINDOW, EndPaint, GetSysColorBrush, PAINTSTRUCT}, System::{Diagnostics::Debug::OutputDebugStringW, LibraryLoader::GetModuleHandleW}, UI::WindowsAndMessaging::{CS_HREDRAW, CS_VREDRAW, CreateWindowExW, DefWindowProcW, DispatchMessageW, EndDialog, GetMessageW, HACCEL, HICON, HWND_MESSAGE, IDC_ARROW, LoadAcceleratorsW, LoadCursorW, LoadIconW, MB_ICONERROR, MB_OK, MSG, MessageBoxW, PostQuitMessage, RegisterClassExW, TranslateAcceleratorW, TranslateMessage, WINDOW_EX_STYLE, WINDOW_STYLE, WM_APP, WM_COMMAND, WM_DESTROY, WM_HOTKEY, WM_INITDIALOG, WM_LBUTTONUP, WM_PAINT, WNDCLASSEXW, WNDPROC},
     }, core::{Error, GUID, HSTRING, PCWSTR, w},
 };
-use windows::Win32::System::Com::{CoUninitialize};
 use windows::Win32::UI::Shell::NIN_SELECT;
 
 mod wasapi_process;
@@ -17,11 +16,12 @@ mod config;
 mod hotkeydialog;
 mod logger;
 mod tray;
+mod com;
 
 use processmgr::ProcessManager;
 use hotkeydialog:: create_hotkey_window;
 
-use crate::{audiocontrol::register_control_window_class, tray::{init_tray, register_tray_window_class}};
+use crate::{audiocontrol::register_control_window_class, com::Com, logger::{ApplicationError, initialize_logging}, tray::{init_tray, register_tray_window_class}};
 
 const MAIN_WINDOW_CLASS: PCWSTR = w!("soundtray__mainwindow");
 const TRAY_WINDOW_CLASS: PCWSTR = w!("soundtray__childwindow");
@@ -52,53 +52,58 @@ thread_local! {
   static C_TRAY_CONTENT: Cell<HWND> = Cell::new(HWND::default());
 }
 
-fn main() -> windows::core::Result<()> {
+fn main() -> Result<(), ApplicationError> {
   std::panic::set_hook(Box::new(|info| {
-      let msg = format!("PANIC: {info}\n{}\n", std::backtrace::Backtrace::force_capture());
-      unsafe { OutputDebugStringW(&HSTRING::from(msg.as_str())) };
-      let _ = std::fs::write("panic.log", msg); // handy if you have no debugger/DebugView
+    let msg = format!("PANIC: {info}\n{}\n", std::backtrace::Backtrace::force_capture());
+    unsafe { OutputDebugStringW(&HSTRING::from(msg.as_str())) };
+    let _ = std::fs::write("panic.log", msg); // handy if you have no debugger/DebugView
   }));
 
-    unsafe {
-      let h_instance = GetModuleHandleW(None)?;
+  unsafe {
+    let h_instance = GetModuleHandleW(None)?;
 
-      register_main_window_class(h_instance.into(), Some(wnd_proc))?;
-      register_tray_window_class(h_instance.into());
-      register_control_window_class(h_instance.into());
+    initialize_logging();
+    Com::initialize();
 
-      hotkeydialog::register_hotkey_window_class(h_instance.into())?;
+    register_main_window_class(h_instance.into(), Some(wnd_proc))?;
+    register_tray_window_class(h_instance.into());
+    register_control_window_class(h_instance.into());
 
-      let h_main_window = create_main_window(h_instance.into())?;
-      let h_tray_window = init_tray(h_main_window);
+    hotkeydialog::register_hotkey_window_class(h_instance.into())?;
 
-      C_INSTANCE.with(|instance| instance.set(h_instance.into()));
-      C_MAIN_WINDOW.with(|window| window.set(h_main_window));
-      C_TRAY_POPUP.with(|window| window.set(h_tray_window));
+    let h_main_window = create_main_window(h_instance.into())?;
+    let h_tray_window = init_tray(h_main_window);
 
-      init_process_manager(h_tray_window);
+    C_INSTANCE.with(|instance| instance.set(h_instance.into()));
+    C_MAIN_WINDOW.with(|window| window.set(h_main_window));
+    C_TRAY_POPUP.with(|window| window.set(h_tray_window));
 
-      // event loop
-      let mut msg = MSG::default();
-      let h_accel_table: HACCEL =
-          LoadAcceleratorsW(Some(h_instance.into()), PCWSTR(IDC_SOUNDTRAY as *const u16))?;
+    init_process_manager(h_tray_window);
 
-      while GetMessageW(&mut msg, Some(HWND::default()), 0, 0).as_bool() {
-          if TranslateAcceleratorW(msg.hwnd, h_accel_table, &msg) == 0 {
-              let _ = TranslateMessage(&msg);
-              DispatchMessageW(&msg);
-          }
-      }
+    // event loop
+    let mut msg = MSG::default();
+    let h_accel_table: HACCEL =
+        LoadAcceleratorsW(Some(h_instance.into()), PCWSTR(IDC_SOUNDTRAY as *const u16))?;
 
-      CoUninitialize();
-    } // unsafe
-
-
-    Ok(())
+    while GetMessageW(&mut msg, Some(HWND::default()), 0, 0).as_bool() {
+        if TranslateAcceleratorW(msg.hwnd, h_accel_table, &msg) == 0 {
+            let _ = TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+    }
+  } // unsafe
+  Ok(())
 }
 
 /// Accepts tray popup window handle.
-pub fn init_process_manager(hwnd: HWND) {
-  C_PROCESS_MANAGER.with(|c| *c.borrow_mut() = Some(ProcessManager::new(hwnd)));
+pub fn init_process_manager(hwnd: HWND) -> Result<(), ApplicationError> {
+  let manager = ProcessManager::new(hwnd)?;
+
+  C_PROCESS_MANAGER.with(|c| {
+      *c.borrow_mut() = Some(manager);
+  });
+
+  Ok(())
 }
 
 pub fn register_main_window_class(
