@@ -22,7 +22,7 @@ use windows::Win32::UI::WindowsAndMessaging::{WM_HSCROLL, WM_VSCROLL, WM_USER};
 use windows::Win32::UI::Controls::TBM_SETPOS;
 use windows::Win32::{
   UI::Controls::{
-      TBS_AUTOTICKS, TBS_NOTICKS, TBS_VERT, TRACKBAR_CLASSW, LoadIconWithScaleDown
+      TBM_SETTICFREQ, TBS_AUTOTICKS, TBS_BOTH, TBS_VERT, TRACKBAR_CLASSW, LoadIconWithScaleDown
   },
 };
 
@@ -189,7 +189,9 @@ impl AudioControl {
           WINDOW_EX_STYLE(0),
           TRACKBAR_CLASSW,
           None,
-          WS_CHILD | WS_VISIBLE | WINDOW_STYLE(TBS_VERT | TBS_AUTOTICKS | TBS_NOTICKS),
+          WS_CHILD
+              | WS_VISIBLE
+              | WINDOW_STYLE(TBS_VERT | TBS_AUTOTICKS | TBS_BOTH),
           0,
           0,
           30,
@@ -210,6 +212,12 @@ impl AudioControl {
         TBM_SETPAGESIZE,
         Some(WPARAM(0)),
         Some(LPARAM(1)),
+    );
+    SendMessageW(
+        h_audio_level_slider,
+        TBM_SETTICFREQ,
+        Some(WPARAM(10)),
+        Some(LPARAM(0)),
     );
 
       let h_audio_mute_toggle: HWND =
@@ -384,7 +392,7 @@ pub fn register_control_window_class(
       lpfnWndProc: Some(audio_control_wndproc),
       hInstance: instance,
       hCursor: unsafe { LoadCursorW(None, IDC_ARROW)? },
-      hbrBackground: unsafe { CreateSolidBrush(COLORREF(0x00F0F0F0)) },
+      hbrBackground: unsafe { CreateSolidBrush(COLORREF(0x00FFFFFF)) },
       lpszClassName: AUDIO_CONTROL_WINDOW_CLASS,
       ..Default::default()
   };

@@ -1,4 +1,4 @@
-use windows::{Win32::{Foundation::{CloseHandle, HINSTANCE, HWND, LPARAM, LRESULT, RECT, WPARAM}, Graphics::Gdi::{BeginPaint, COLOR_WINDOW, EndPaint, GetSysColorBrush, PAINTSTRUCT}, System::LibraryLoader::GetModuleHandleW, UI::{Shell::{NIF_GUID, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIIF_LARGE_ICON, NIIF_USER, NIM_ADD, NIM_DELETE, NIM_SETVERSION, NOTIFYICON_VERSION_4, NOTIFYICONDATAW, Shell_NotifyIconW}, WindowsAndMessaging::{CS_HREDRAW, CS_VREDRAW, CreateWindowExW, DefWindowProcW, DestroyWindow, GetClientRect, IDC_ARROW, LoadCursorW, LoadIconW, PostQuitMessage, ShowWindow, SW_HIDE, SWP_NOZORDER, SetWindowPos, WM_ACTIVATE, WM_COMMAND, WM_DESTROY, WM_PAINT, WM_SIZE, WNDCLASSEXW, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP}}}, core::{PCWSTR, w}};
+use windows::{Win32::{Foundation::{CloseHandle, COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, RECT, WPARAM}, Graphics::Gdi::{BeginPaint, CreateSolidBrush, EndPaint, PAINTSTRUCT}, System::LibraryLoader::GetModuleHandleW, UI::{Shell::{NIF_GUID, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIIF_LARGE_ICON, NIIF_USER, NIM_ADD, NIM_DELETE, NIM_SETVERSION, NOTIFYICON_VERSION_4, NOTIFYICONDATAW, Shell_NotifyIconW}, WindowsAndMessaging::{CS_HREDRAW, CS_VREDRAW, CreateWindowExW, DefWindowProcW, DestroyWindow, GetClientRect, IDC_ARROW, LoadCursorW, LoadIconW, PostQuitMessage, ShowWindow, SW_HIDE, SWP_NOZORDER, SetWindowPos, WM_ACTIVATE, WM_COMMAND, WM_DESTROY, WM_PAINT, WM_SIZE, WNDCLASSEXW, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP}}}, core::{PCWSTR, w}};
 
 use crate::{C_MAIN_WINDOW, C_PROCESS_MANAGER, C_TRAY, IDC_SOUNDTRAY, IDM_EXIT, IDM_HOTKEY, IDI_SMALL, IDI_SOUNDTRAY, LowordExt, TRAY_GUID, TRAY_WINDOW_CLASS, WM_TRAY_CALLBACK, hotkeydialog::create_hotkey_window, load_resource_icon, register_window_class, resource_name, show_ui_error};
 
@@ -82,7 +82,7 @@ pub fn register_tray_window_class(
       hInstance: instance,
       hIcon: unsafe { load_resource_icon(instance, IDI_SOUNDTRAY) }?,
       hCursor: unsafe { LoadCursorW(None, IDC_ARROW)? },
-      hbrBackground: unsafe { GetSysColorBrush(COLOR_WINDOW) },
+      hbrBackground: unsafe { CreateSolidBrush(COLORREF(0x00FFFFFF)) },
       lpszMenuName: resource_name(IDC_SOUNDTRAY),
       lpszClassName: TRAY_WINDOW_CLASS,
       hIconSm: unsafe { load_resource_icon(instance, IDI_SMALL) }?,

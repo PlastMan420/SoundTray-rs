@@ -18,6 +18,7 @@ use crate::wasapi_process::{WasapiProcess, get_process_info, is_process_running_
 use super::audiocontrol::{AudioControl, RectPosition};
 
 const MARGIN: i32 = 10;
+const BOTTOM_PADDING: i32 = 8;
 const SPACING: i32 = 8;
 const CONTROL_WIDTH: i32 = 40;
 const CONTROL_HEIGHT: i32 = 225;
@@ -233,7 +234,8 @@ fn enumerate_audio_sessions(&self, audio_mgr: &WasapiAudioManager) -> Vec<RawSes
           let rows = ((total + cols - 1) / cols).max(1);
 
           let tray_width = MARGIN * 2 + cols * CONTROL_WIDTH + (cols - 1) * SPACING;
-          let tray_height = MARGIN * 2 + rows * CONTROL_HEIGHT + (rows - 1) * SPACING;
+          let content_height = MARGIN * 2 + rows * CONTROL_HEIGHT + (rows - 1) * SPACING;
+          let tray_height = content_height + self.window_chrome_height() + BOTTOM_PADDING;
 
           // Resize and show the popup.
           self.compute_tray_window_position_and_display(self.h_window, tray_width, tray_height);
@@ -248,7 +250,25 @@ fn enumerate_audio_sessions(&self, audio_mgr: &WasapiAudioManager) -> Vec<RawSes
               control.set_position(coordinates);
           }
 
-          self.set_content_scroll(self.h_window, tray_height);
+          self.set_content_scroll(self.h_window, content_height);
+      }
+
+      fn window_chrome_height(&self) -> i32 {
+          let mut window_rect = RECT::default();
+          let mut client_rect = RECT::default();
+
+          if let Err(error) = unsafe { GetWindowRect(self.h_window, &mut window_rect) } {
+              log::warn!("Getting popup window bounds failed: {error}");
+              return 0;
+          }
+          if let Err(error) = unsafe { GetClientRect(self.h_window, &mut client_rect) } {
+              log::warn!("Getting popup client bounds failed: {error}");
+              return 0;
+          }
+
+          let window_height = window_rect.bottom - window_rect.top;
+          let client_height = client_rect.bottom - client_rect.top;
+          (window_height - client_height).max(0)
       }
 
       fn set_content_scroll(&self, content_window: HWND, content_height: i32) {
