@@ -4,10 +4,9 @@ use std::cell::{Cell, RefCell};
 
 use windows::{
     Win32::{
-      Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, WPARAM}, Graphics::Gdi::{BeginPaint, COLOR_WINDOW, EndPaint, GetSysColorBrush, PAINTSTRUCT}, System::{Diagnostics::Debug::OutputDebugStringW, LibraryLoader::GetModuleHandleW}, UI::WindowsAndMessaging::{CS_HREDRAW, CS_VREDRAW, CreateWindowExW, DefWindowProcW, DispatchMessageW, EndDialog, GetMessageW, HACCEL, HICON, HWND_MESSAGE, IDC_ARROW, LoadAcceleratorsW, LoadCursorW, LoadIconW, MB_ICONERROR, MB_OK, MSG, MessageBoxW, PostQuitMessage, RegisterClassExW, TranslateAcceleratorW, TranslateMessage, WINDOW_EX_STYLE, WINDOW_STYLE, WM_APP, WM_COMMAND, WM_DESTROY, WM_HOTKEY, WM_INITDIALOG, WM_LBUTTONUP, WM_PAINT, WNDCLASSEXW, WNDPROC},
+      Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, WPARAM}, Graphics::Gdi::{BeginPaint, COLOR_WINDOW, EndPaint, GetSysColorBrush, PAINTSTRUCT}, System::{Diagnostics::Debug::OutputDebugStringW, LibraryLoader::GetModuleHandleW}, UI::{Shell::{NIM_DELETE, Shell_NotifyIconW}, WindowsAndMessaging::{CS_HREDRAW, CS_VREDRAW, CreateWindowExW, DefWindowProcW, DispatchMessageW, EndDialog, GetMessageW, HACCEL, HICON, HWND_MESSAGE, IDC_ARROW, LoadAcceleratorsW, LoadCursorW, LoadIconW, MB_ICONERROR, MB_OK, MSG, MessageBoxW, PostQuitMessage, RegisterClassExW, SetForegroundWindow, ShowWindow, TranslateAcceleratorW, TranslateMessage, WINDOW_EX_STYLE, WINDOW_STYLE, SW_SHOW, WM_APP, WM_DESTROY, WM_HOTKEY, WM_LBUTTONUP, WM_PAINT, WNDCLASSEXW, WNDPROC}},
     }, core::{Error, GUID, HSTRING, PCWSTR, w},
 };
-use windows::Win32::UI::Shell::NIN_SELECT;
 
 mod wasapi_process;
 mod processmgr;
@@ -22,7 +21,7 @@ mod resources;
 use processmgr::ProcessManager;
 use hotkeydialog:: create_hotkey_window;
 
-use crate::{audiocontrol::register_control_window_class, com::Com, logger::{ApplicationError, initialize_logging}, resources::{load_resource_icon, resource_name}, tray::{init_tray, register_tray_window_class}};
+use crate::{audiocontrol::register_control_window_class, com::Com, logger::{ApplicationError, initialize_logging}, resources::{load_resource_icon, resource_name}, tray::{TrayWindow, create_tray, register_tray_window_class}};
 
 const MAIN_WINDOW_CLASS: PCWSTR = w!("soundtray__mainwindow");
 const TRAY_WINDOW_CLASS: PCWSTR = w!("soundtray__childwindow");
@@ -63,10 +62,8 @@ impl LowordExt for usize {
 
 thread_local! {
   static C_PROCESS_MANAGER: RefCell<Option<ProcessManager>> = const { RefCell::new(None) };
-  static C_INSTANCE: Cell<HINSTANCE> = Cell::new(HINSTANCE::default());
   static C_MAIN_WINDOW: Cell<HWND> = Cell::new(HWND::default());
-  static C_TRAY_POPUP: Cell<HWND> = Cell::new(HWND::default());
-  static C_TRAY_CONTENT: Cell<HWND> = Cell::new(HWND::default());
+  static C_TRAY: RefCell<Option<TrayWindow>> = const { RefCell::new(None) };
 }
 
 fn main() -> Result<(), ApplicationError> {
@@ -79,28 +76,44 @@ fn main() -> Result<(), ApplicationError> {
   unsafe {
     let h_instance = GetModuleHandleW(None)?;
 
-    initialize_logging();
-    Com::initialize();
+    let _logging_guard = initialize_logging()
+        .map_err(|error| ApplicationError::Initialization(format!("logging: {error}")))?;
+    Com::initialize()
+        .map_err(|error| ApplicationError::Initialization(format!("COM: {error}")))?;
 
-    register_main_window_class(h_instance.into(), Some(wnd_proc))?;
-    register_tray_window_class(h_instance.into());
-    register_control_window_class(h_instance.into());
+    register_main_window_class(h_instance.into(), Some(wnd_proc))
+        .map_err(|error| ApplicationError::Initialization(format!("main window class: {error}")))?;
+    register_tray_window_class(h_instance.into())
+        .map_err(|error| ApplicationError::Initialization(format!("tray window class: {error}")))?;
+    register_control_window_class(h_instance.into())
+        .map_err(|error| ApplicationError::Initialization(format!("audio control window class: {error}")))?;
+    hotkeydialog::register_hotkey_window_class(h_instance.into())
+        .map_err(|error| ApplicationError::Initialization(format!("hotkey window class: {error}")))?;
 
-    hotkeydialog::register_hotkey_window_class(h_instance.into())?;
+    let h_main_window = create_main_window(h_instance.into())
+        .map_err(|error| ApplicationError::Initialization(format!("main window: {error}")))?;
 
-    let h_main_window = create_main_window(h_instance.into())?;
-    let h_tray_window = init_tray(h_main_window);
-
-    C_INSTANCE.with(|instance| instance.set(h_instance.into()));
     C_MAIN_WINDOW.with(|window| window.set(h_main_window));
-    C_TRAY_POPUP.with(|window| window.set(h_tray_window));
 
-    init_process_manager(h_tray_window);
+    init_tray(h_main_window)?;
+
+    C_TRAY.with(|s_tray| {
+      if let Ok(mut guard) = s_tray.try_borrow_mut() {
+        if let Some(s_tray) = guard.as_mut() {
+          if let Err(error) = init_process_manager(s_tray.h_tray_window, h_main_window) {
+            log::error!("Failed to initialize audio process manager: {error}");
+          }
+        }
+      }
+    });
 
     // event loop
     let mut msg = MSG::default();
-    let h_accel_table: HACCEL =
-        LoadAcceleratorsW(Some(h_instance.into()), PCWSTR(IDC_SOUNDTRAY as *const u16))?;
+    let h_accel_table: HACCEL = LoadAcceleratorsW(
+        Some(h_instance.into()),
+        PCWSTR(IDC_SOUNDTRAY as *const u16),
+    )
+    .map_err(|error| ApplicationError::Initialization(format!("accelerator resource: {error}")))?;
 
     while GetMessageW(&mut msg, Some(HWND::default()), 0, 0).as_bool() {
         if TranslateAcceleratorW(msg.hwnd, h_accel_table, &msg) == 0 {
@@ -112,12 +125,22 @@ fn main() -> Result<(), ApplicationError> {
   Ok(())
 }
 
-/// Accepts tray popup window handle.
-pub fn init_process_manager(hwnd: HWND) -> Result<(), ApplicationError> {
-  let manager = ProcessManager::new(hwnd)?;
+/// Accepts the tray popup and notification icon owner window handles.
+pub fn init_process_manager(popup_hwnd: HWND, icon_owner_hwnd: HWND) -> Result<(), ApplicationError> {
+  let manager = ProcessManager::new(popup_hwnd, icon_owner_hwnd)?;
 
   C_PROCESS_MANAGER.with(|c| {
-      *c.borrow_mut() = Some(manager);
+    *c.borrow_mut() = Some(manager);
+  });
+
+  Ok(())
+}
+
+pub fn init_tray(h_main_window: HWND) -> Result<(), ApplicationError> {
+  let s_tray = create_tray(h_main_window);
+
+  C_TRAY.with(|c| {
+    *c.borrow_mut() = Some(s_tray);
   });
 
   Ok(())
@@ -155,25 +178,13 @@ pub unsafe extern "system" fn wnd_proc(
     match message {
         WM_TRAY_CALLBACK => {
             let event = lparam.0.loword();
-            if matches!(event, WM_LBUTTONUP | NIN_SELECT) {
-              C_PROCESS_MANAGER.with(|pm| {
-                  if let Ok(mut guard) = pm.try_borrow_mut() {
-                      if let Some(pm) = guard.as_mut() {
-                          pm.show_tray_popup();
-                      }
-                  }
-              });
+            if event == WM_LBUTTONUP {
+              show_tray_popup();
             }
             LRESULT(0)
         }
         WM_HOTKEY => {
-          C_PROCESS_MANAGER.with(|pm| {
-              if let Ok(mut guard) = pm.try_borrow_mut() {
-                  if let Some(pm) = guard.as_mut() {
-                      pm.show_tray_popup();
-                  }
-              }
-          });
+          show_tray_popup();
             LRESULT(0)
         }
         WM_PAINT => {
@@ -185,11 +196,29 @@ pub unsafe extern "system" fn wnd_proc(
             LRESULT(0)
         }
         WM_DESTROY => {
-            unsafe { PostQuitMessage(0) };
+            unsafe {
+              PostQuitMessage(0)
+            };
             LRESULT(0)
         }
         _ => unsafe { DefWindowProcW(window, message, wparam, lparam) },
     }
+}
+
+fn show_tray_popup() {
+  let window = C_TRAY.with(|tray| {
+    tray.try_borrow()
+      .ok()?
+      .as_ref()
+      .map(|tray| tray.h_tray_window)
+  });
+
+  if let Some(window) = window {
+    unsafe {
+      let _ = ShowWindow(window, SW_SHOW);
+      let _ = SetForegroundWindow(window);
+    }
+  }
 }
 
 fn show_ui_error(message: PCWSTR) {
@@ -218,7 +247,13 @@ pub fn create_main_window(instance: HINSTANCE) -> windows::core::Result<HWND> {
 }
 
 pub fn set_tray_content_window(window: HWND) {
-  C_TRAY_CONTENT.with(|content| content.set(window));
+  C_TRAY.with(|tray| {
+    if let Ok(mut tray) = tray.try_borrow_mut() {
+      if let Some(tray) = tray.as_mut() {
+        tray.h_content_window = window;
+      }
+    }
+  });
 }
 
 fn register_window_class(window_class: &WNDCLASSEXW) -> windows::core::Result<u16> {

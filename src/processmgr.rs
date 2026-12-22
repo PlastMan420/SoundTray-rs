@@ -7,7 +7,9 @@ use windows::Win32::System::Com::{CLSCTX_ALL, CoCreateInstance};
 use windows::Win32::System::Diagnostics::Debug::OutputDebugStringW;
 use windows::Win32::UI::Controls::SetScrollInfo;
 use windows::Win32::{Foundation::HWND, Media::Audio::IMMDeviceEnumerator};
-use windows::Win32::UI::WindowsAndMessaging::{FindWindowW, GetClientRect, GetScrollInfo, GetWindowRect, HWND_TOPMOST, SB_VERT, SCROLLINFO, SIF_PAGE, SIF_POS, SIF_RANGE, SW_SHOW, SWP_NOACTIVATE, SWP_NOZORDER, SWP_SHOWWINDOW, SetForegroundWindow, SetWindowPos, ShowWindow};
+use windows::Win32::UI::WindowsAndMessaging::{FindWindowW, GetClientRect, GetScrollInfo, GetSystemMetrics, GetWindowRect, HWND_TOPMOST, SB_VERT, SCROLLINFO, SIF_PAGE, SIF_POS, SIF_RANGE, SM_CXSCREEN, SM_CYSCREEN, SWP_NOACTIVATE, SWP_SHOWWINDOW, SetWindowPos};
+use windows::Win32::UI::Shell::{Shell_NotifyIconGetRect, NOTIFYICONIDENTIFIER};
+use crate::TRAY_GUID; // Ensure TRAY_GUID is accessible
 use windows::core::{HSTRING, Interface, w};
 
 use crate::logger::ApplicationError;
@@ -76,16 +78,18 @@ impl WasapiAudioManager {
 pub struct ProcessManager {
   process_table: HashMap<u32, AudioControl>,
   audio_device: WasapiAudioManager,
-  h_window: HWND
+  h_window: HWND,
+  h_tray_icon_owner: HWND,
 }
 
 impl ProcessManager {
-    pub fn new(hwindow: HWND) -> Result<Self, ApplicationError> {
+    pub fn new(hwindow: HWND, tray_icon_owner: HWND) -> Result<Self, ApplicationError> {
       let audio_device: WasapiAudioManager = unsafe { WasapiAudioManager::create_audio_devices() }?;
       Ok(Self {
         process_table: HashMap::new(),
         audio_device,
-        h_window: hwindow
+        h_window: hwindow,
+        h_tray_icon_owner: tray_icon_owner,
       })
     }
 
@@ -93,7 +97,40 @@ impl ProcessManager {
         self.process_table.len()
     }
 
-fn enumerate_audio_sessions(audio_mgr: &WasapiAudioManager) -> Vec<RawSession> {
+    pub fn set_process_volume(&mut self, process_id: u32, volume: f32) {
+        let Some(control) = self.process_table.get(&process_id) else {
+            return;
+        };
+
+        if let Err(error) = control.s_process_controls.set_master_volume(volume) {
+            log::warn!("pid {process_id}: setting volume failed: {error}");
+        }
+    }
+
+    pub fn toggle_process_mute(&mut self, process_id: u32) {
+        let Some(control) = self.process_table.get(&process_id) else {
+            return;
+        };
+
+        let muted = match unsafe { control.s_process_controls.get_mute() } {
+            Ok(muted) => muted.as_bool(),
+            Err(error) => {
+                log::warn!("pid {process_id}: getting mute state failed: {error}");
+                return;
+            }
+        };
+
+        if let Err(error) = unsafe { control.s_process_controls.set_mute(!muted) } {
+            log::warn!("pid {process_id}: setting mute state failed: {error}");
+            return;
+        }
+
+        if let Err(error) = unsafe { control.update_ui() } {
+            log::warn!("pid {process_id}: refreshing audio control failed: {error}");
+        }
+    }
+
+fn enumerate_audio_sessions(&self, audio_mgr: &WasapiAudioManager) -> Vec<RawSession> {
   let session_manager = &audio_mgr.session_manager;
 
       let sessions = match unsafe { session_manager.GetSessionEnumerator() } {
@@ -141,12 +178,11 @@ fn enumerate_audio_sessions(audio_mgr: &WasapiAudioManager) -> Vec<RawSession> {
 
     /// Accepts handle to tray window
     pub fn update_audio_processes_list(&mut self, tray_window_hwnd: HWND) {
-        let new_processes = Self::enumerate_audio_sessions(&self.audio_device);
-
+        let new_processes = self.enumerate_audio_sessions(&self.audio_device);
+        log::info!("update_audio_processes_list: found {} processes", new_processes.len());
         if new_processes.is_empty() {
             unsafe { OutputDebugStringW(&HSTRING::from("Enumerated 0 audio sessions.\n")) };
         }
-
         self.update_process_table(tray_window_hwnd, new_processes);
     }
 
@@ -202,21 +238,6 @@ fn enumerate_audio_sessions(audio_mgr: &WasapiAudioManager) -> Vec<RawSession> {
           // Resize and show the popup.
           self.compute_tray_window_position_and_display(self.h_window, tray_width, tray_height);
 
-          // Resize the content area.
-          if let Err(e) = unsafe {
-              SetWindowPos(
-                  self.h_window,
-                  None, // ignored because of SWP_NOZORDER
-                  0,
-                  0,
-                  tray_width,
-                  tray_height,
-                  SWP_NOZORDER | SWP_NOACTIVATE,
-              )
-          } {
-              log::warn!("SetWindowPos on tray content failed: {e}");
-          }
-
           for (index, control) in self.process_table.values_mut().enumerate() {
               let index = index as i32;
               let x = MARGIN + (index % cols) * (CONTROL_WIDTH + SPACING);
@@ -260,32 +281,93 @@ fn enumerate_audio_sessions(audio_mgr: &WasapiAudioManager) -> Vec<RawSession> {
           unsafe { SetScrollInfo(content_window, SB_VERT, &si, true) };
       }
 
-     fn compute_tray_window_position_and_display(&mut self, popup: HWND, content_width: i32, content_height: i32) {
-             let taskbar_window = match unsafe { FindWindowW(w!("Shell_TrayWnd"), None) } {
-                 Ok(h) if !h.is_invalid() => h,
-                 _ => return,
-             };
+      fn compute_tray_window_position_and_display(&mut self, popup: HWND, content_width: i32, content_height: i32) {
+          // Try to get the tray icon's position first
+          let mut nid = NOTIFYICONIDENTIFIER {
+              cbSize: std::mem::size_of::<NOTIFYICONIDENTIFIER>() as u32,
+              hWnd: self.h_tray_icon_owner,
+              uID: 0,
+              guidItem: TRAY_GUID,
+          };
 
-             let mut taskbar = RECT::default();
-             if unsafe { GetWindowRect(taskbar_window, &mut taskbar) }.is_err() {
-                 return;
-             }
+          let got_icon_rect = unsafe { Shell_NotifyIconGetRect(&nid) };
+          log::info!("Shell_NotifyIconGetRect result: {:?}", got_icon_rect);
 
-             let x = taskbar.right - content_width;
-             let y = taskbar.top - content_height;
+          let (x, y) = if let Ok(icon_rect) = got_icon_rect {
+              // Center above the tray icon
+              let icon_center_x = (icon_rect.left + icon_rect.right) / 2;
+              let icon_top = icon_rect.top;
+              let win_x = icon_center_x - (content_width / 2);
+              let win_y = icon_top - content_height;
+              (win_x, win_y.max(0))
+          } else {
+              log::warn!("Shell_NotifyIconGetRect failed, falling back to taskbar positioning");
 
-             unsafe {
-                 let _ = SetWindowPos(
-                     popup,
-                     Some(HWND_TOPMOST),
-                     x,
-                     y,
-                     content_width,
-                     content_height,
-                     SWP_SHOWWINDOW | SWP_NOACTIVATE,
-                 );
-             }
-         }
+              let taskbar_window = match unsafe { FindWindowW(w!("Shell_TrayWnd"), None) } {
+                  Ok(h) if !h.is_invalid() => h,
+                  _ => return,
+              };
+
+              let mut taskbar = RECT::default();
+              if unsafe { GetWindowRect(taskbar_window, &mut taskbar) }.is_err() {
+                  return;
+              }
+
+              log::info!("Taskbar rect: left={}, top={}, right={}, bottom={}",
+                  taskbar.left, taskbar.top, taskbar.right, taskbar.bottom);
+
+              // Determine taskbar position and calculate popup position accordingly
+              let screen_width = unsafe { GetSystemMetrics(SM_CXSCREEN) };
+              let screen_height = unsafe { GetSystemMetrics(SM_CYSCREEN) };
+
+              let taskbar_width = taskbar.right - taskbar.left;
+              let taskbar_height = taskbar.bottom - taskbar.top;
+
+              let (x, y) = if taskbar_height > taskbar_width {
+                  // Vertical taskbar (left or right side)
+                  if taskbar.left == 0 {
+                      // Taskbar on left side
+                      let popup_x = taskbar.right;
+                      let popup_y = screen_height - content_height;
+                      (popup_x, popup_y.max(0))
+                  } else {
+                      // Taskbar on right side
+                      let popup_x = taskbar.left - content_width;
+                      let popup_y = screen_height - content_height;
+                      (popup_x, popup_y.max(0))
+                  }
+              } else {
+                  // Horizontal taskbar (top or bottom)
+                  if taskbar.top == 0 {
+                      // Taskbar at top - position popup below taskbar
+                      let popup_x = taskbar.right - content_width;
+                      let popup_y = taskbar.bottom;
+                      (popup_x, popup_y)
+                  } else {
+                      // Taskbar at bottom - position popup above taskbar
+                      let popup_x = taskbar.right - content_width;
+                      let popup_y = taskbar.top - content_height;
+                      (popup_x, popup_y.max(0))
+                  }
+              };
+
+              (x, y)
+          };
+
+          log::info!("Positioning popup at ({}, {}) with size ({}, {})", x, y, content_width, content_height);
+
+          unsafe {
+              let _ = SetWindowPos(
+                  popup,
+                  Some(HWND_TOPMOST),
+                  x,
+                  y,
+                  content_width,
+                  content_height,
+                  SWP_SHOWWINDOW | SWP_NOACTIVATE,
+              );
+          }
+      }
 
     pub fn compute_scroll_range(
         content_height: i32,
@@ -323,10 +405,4 @@ fn enumerate_audio_sessions(audio_mgr: &WasapiAudioManager) -> Vec<RawSession> {
         })
     }
 
-    pub fn show_tray_popup(&self) -> bool {
-      unsafe {
-        let _ = ShowWindow(self.h_window, SW_SHOW);
-        SetForegroundWindow(self.h_window).as_bool()
-      }
-    }
 }

@@ -9,14 +9,17 @@ use windows::{
         System::LibraryLoader::GetModuleHandleW,
         UI::WindowsAndMessaging::{
             BM_SETIMAGE, BN_CLICKED, BS_ICON, CS_HREDRAW, CS_VREDRAW, CreateWindowExW,
-            DefWindowProcW, GWLP_USERDATA, GetDlgItem, GetWindowLongPtrW, HICON, HMENU, IDC_ARROW,
-            IMAGE_ICON, LoadCursorW, SendMessageW, WINDOW_EX_STYLE, WINDOW_STYLE, WM_COMMAND,
+            DefWindowProcW, DestroyWindow, GWLP_USERDATA, GetWindowLongPtrW, HICON, HMENU,
+            IDC_ARROW, IMAGE_ICON, LoadCursorW, SendMessageW, SetWindowLongPtrW, SetWindowPos,
+            STM_SETIMAGE, SWP_NOACTIVATE, SWP_NOZORDER, WINDOW_EX_STYLE, WINDOW_STYLE,
+            WM_COMMAND, WM_NCCREATE,
             WM_PAINT, WNDCLASSEXW, WS_CHILD, WS_VISIBLE,
         },
+        System::SystemServices::SS_ICON,
     }, core::{ HRESULT, PCWSTR, w},
 };
 use windows::Win32::UI::WindowsAndMessaging::{WM_HSCROLL, WM_VSCROLL, WM_USER};
-use windows::Win32::UI::Controls::{TBM_SETPOS};
+use windows::Win32::UI::Controls::TBM_SETPOS;
 use windows::Win32::{
   UI::Controls::{
       TBS_AUTOTICKS, TBS_NOTICKS, TBS_VERT, TRACKBAR_CLASSW, LoadIconWithScaleDown
@@ -24,7 +27,7 @@ use windows::Win32::{
 };
 
 use crate::register_window_class;
-use crate::wasapi_process::WasapiProcess;
+use crate::{C_PROCESS_MANAGER, wasapi_process::WasapiProcess};
 
 pub const TBM_SETRANGE: u32 = WM_USER + 6;
 pub const TBM_SETPAGESIZE: u32 = WM_USER + 21;
@@ -33,7 +36,6 @@ pub const CONTROL_WIDTH: i32 = 60;
 pub const CONTROL_HEIGHT: i32 = 190;
 pub const CONTROL_SPACING: i32 = 10;
 
-pub const IDC_AUDIO_SLIDER: usize = 1001;
 pub const IDC_AUDIO_MUTE: usize = 1002;
 
 pub const IDI_ICON_VOLUME: u16 = 102;
@@ -95,6 +97,7 @@ pub struct AudioControlLayout {
 
 pub struct AudioControlInnerControls {
   pub h_audio_control: HWND,
+  pub h_process_icon: HWND,
   pub h_audio_level_slider: HWND,
   pub h_audio_mute_toggle: HWND
 }
@@ -112,6 +115,8 @@ impl AudioControl {
       process: WasapiProcess) -> Self
   {
     let hinstance = unsafe { GetModuleHandleW(None).expect("Failed to get application instance") };
+    let process_id = process.process_id;
+    let process_icon = process.process_info.process_icon;
 
     let h_control_window = unsafe { CreateWindowExW(
             WINDOW_EX_STYLE(0),
@@ -129,11 +134,17 @@ impl AudioControl {
     Self {
       h_control_window,
       s_process_controls: process,
-      s_inner_controls: unsafe { Self::setup_controls(h_parent) }
+      s_inner_controls: unsafe {
+        Self::setup_controls(h_control_window, process_id, process_icon)
+      }
     }
   }
 
-  pub unsafe fn setup_controls(h_parent: HWND) -> AudioControlInnerControls {
+  pub unsafe fn setup_controls(
+      h_parent: HWND,
+      process_id: u32,
+      process_icon: HICON,
+  ) -> AudioControlInnerControls {
     let h_audio_control: HWND =
       CreateWindowExW(
           WINDOW_EX_STYLE(0),
@@ -149,6 +160,29 @@ impl AudioControl {
           Some(GetModuleHandleW(None).expect("Failed to setup audio control").into()),
           None,             // lpParam
       ).expect("Failed to create h_audio_control during AudioControl::new");
+    SetWindowLongPtrW(h_audio_control, GWLP_USERDATA, process_id as isize);
+
+    let h_process_icon: HWND =
+      CreateWindowExW(
+          WINDOW_EX_STYLE(0),
+          w!("STATIC"),
+          None,
+          WINDOW_STYLE((WS_CHILD | WS_VISIBLE).0 | SS_ICON.0),
+          0,
+          0,
+          20,
+          20,
+          Some(h_audio_control),
+          None,
+          Some(GetModuleHandleW(None).expect("Failed to setup process icon").into()),
+          None,
+      ).expect("Failed to create process icon control");
+    SendMessageW(
+        h_process_icon,
+        STM_SETIMAGE,
+        Some(WPARAM(IMAGE_ICON.0 as usize)),
+        Some(LPARAM(process_icon.0 as isize)),
+    );
 
     let h_audio_level_slider: HWND =
       CreateWindowExW(
@@ -165,6 +199,18 @@ impl AudioControl {
           Some(GetModuleHandleW(None).expect("Failed to setup audio control").into()),
           None,             // lpParam
       ).expect("Failed to create h_audio_control during AudioControl::new");
+    SendMessageW(
+        h_audio_level_slider,
+        TBM_SETRANGE,
+        Some(WPARAM(1)),
+        Some(LPARAM(100 << 16)),
+    );
+    SendMessageW(
+        h_audio_level_slider,
+        TBM_SETPAGESIZE,
+        Some(WPARAM(0)),
+        Some(LPARAM(1)),
+    );
 
       let h_audio_mute_toggle: HWND =
         CreateWindowExW(
@@ -182,6 +228,7 @@ impl AudioControl {
 
       AudioControlInnerControls {
         h_audio_control,
+        h_process_icon,
         h_audio_level_slider,
         h_audio_mute_toggle
       }
@@ -192,7 +239,7 @@ impl AudioControl {
     let controls = &self.s_inner_controls;
 
     let volume = process.volume_control.GetMasterVolume()?.clamp(0.0, 1.0);
-    let muted = process.volume_control.GetMute().expect("Cant check if muted");
+    let muted = process.volume_control.GetMute()?.as_bool();
 
     // Slider: trackbar position 0 = top = 100%.
     let pos = (100.0 - volume * 100.0).round() as isize;
@@ -205,7 +252,7 @@ impl AudioControl {
     );
 
     // Mute icon.
-    let icon: HICON = if muted.into() {
+    let icon: HICON = if muted {
       self.icon_handle(&ICON_MUTED)
     } else {
       self.icon_handle(&ICON_UNMUTED)
@@ -242,7 +289,7 @@ impl AudioControl {
       let mute_x = center_x - MUTE_SIZE / 2;
       let mute_y = slider_y + SLIDER_HEIGHT + SPACING;
 
-      AudioControlLayout {
+      let layout = AudioControlLayout {
           control: position,
           process_icon: RectPosition {
               x: position.x + icon_x,
@@ -262,12 +309,70 @@ impl AudioControl {
               width: MUTE_SIZE,
               height: MUTE_SIZE,
           },
+      };
+
+      unsafe {
+          let _ = SetWindowPos(
+              self.h_control_window,
+              None,
+              position.x,
+              position.y,
+              position.width,
+              position.height,
+              SWP_NOZORDER | SWP_NOACTIVATE,
+          );
+          let _ = SetWindowPos(
+              self.s_inner_controls.h_audio_control,
+              None,
+              0,
+              0,
+              position.width,
+              position.height,
+              SWP_NOZORDER | SWP_NOACTIVATE,
+          );
+          let _ = SetWindowPos(
+              self.s_inner_controls.h_process_icon,
+              None,
+              layout.process_icon.x - position.x,
+              layout.process_icon.y - position.y,
+              layout.process_icon.width,
+              layout.process_icon.height,
+              SWP_NOZORDER | SWP_NOACTIVATE,
+          );
+          let _ = SetWindowPos(
+              self.s_inner_controls.h_audio_level_slider,
+              None,
+              layout.slider.x - position.x,
+              layout.slider.y - position.y,
+              layout.slider.width,
+              layout.slider.height,
+              SWP_NOZORDER | SWP_NOACTIVATE,
+          );
+          let _ = SetWindowPos(
+              self.s_inner_controls.h_audio_mute_toggle,
+              None,
+              layout.mute.x - position.x,
+              layout.mute.y - position.y,
+              layout.mute.width,
+              layout.mute.height,
+              SWP_NOZORDER | SWP_NOACTIVATE,
+          );
       }
+
+      layout
   }
 
   pub fn volume_from_slider_position(position: i32) -> f32 {
       (1.0 - (position.clamp(0, 100) as f32 / 100.0)).clamp(0.0, 1.0)
   }
+}
+
+impl Drop for AudioControl {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = DestroyWindow(self.h_control_window);
+        }
+    }
 }
 
 pub fn register_control_window_class(
@@ -293,8 +398,7 @@ unsafe extern "system" fn audio_control_wndproc(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
-    let control: Option<&AudioControl> =
-        (GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const AudioControl).as_ref();
+    let process_id = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as u32;
 
     match msg {
         WM_NCCREATE => {
@@ -311,15 +415,19 @@ unsafe extern "system" fn audio_control_wndproc(
 
         // A trackbar sends WM_HSCROLL to its parent even when vertical; handle both.
         WM_HSCROLL | WM_VSCROLL => {
-            let mut slider = HWND(lparam.0 as *mut c_void);
-            if slider.0.is_null() {
-                slider = GetDlgItem(Some(hwnd), IDC_AUDIO_SLIDER as i32).unwrap_or_default();
-            }
+            let slider = HWND(lparam.0 as *mut c_void);
+            if !slider.0.is_null() {
+              let position =
+                  SendMessageW(slider, WM_USER, Some(WPARAM(0)), Some(LPARAM(0))).0 as i32;
+              let volume = AudioControl::volume_from_slider_position(position);
 
-            if let (Some(control), false) = (control, slider.0.is_null()) {
-              let position = SendMessageW(slider, WM_USER, Some(WPARAM(0)), Some(LPARAM(0))).0 as i32;                // Vertical slider: map 0..100 to 1.0..0.0
-              let volume = 1.0 - (position as f32 / 100.0);
-              control.s_process_controls.set_master_volume(volume);
+              C_PROCESS_MANAGER.with(|manager| {
+                  if let Ok(mut manager) = manager.try_borrow_mut() {
+                      if let Some(manager) = manager.as_mut() {
+                          manager.set_process_volume(process_id, volume);
+                      }
+                  }
+              });
             }
             LRESULT(0)
         }
@@ -329,13 +437,13 @@ unsafe extern "system" fn audio_control_wndproc(
             let code = ((wparam.0 >> 16) & 0xFFFF) as u32;
 
             if id == IDC_AUDIO_MUTE as u32 && code == BN_CLICKED {
-                if let Some(control) = control {
-                    if control.s_process_controls.get_mute().expect("Failed to get mute state").into() {
-                        control.s_process_controls.set_mute(false);
-                    } else {
-                      control.s_process_controls.set_mute(true);
+                C_PROCESS_MANAGER.with(|manager| {
+                    if let Ok(mut manager) = manager.try_borrow_mut() {
+                        if let Some(manager) = manager.as_mut() {
+                            manager.toggle_process_mute(process_id);
+                        }
                     }
-                }
+                });
             }
             LRESULT(0)
         }

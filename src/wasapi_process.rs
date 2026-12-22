@@ -1,4 +1,4 @@
-use windows::{Win32::{Foundation::{CloseHandle, MAX_PATH, STILL_ACTIVE}, Media::Audio::ISimpleAudioVolume, Storage::FileSystem::FILE_FLAGS_AND_ATTRIBUTES, System::Threading::{GetExitCodeProcess, OpenProcess, PROCESS_NAME_FORMAT, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW}, UI::{Shell::{SHFILEINFOW, SHGFI_DISPLAYNAME, SHGFI_ICON, SHGFI_SMALLICON, SHGetFileInfoW}, WindowsAndMessaging::HICON}}, core::{BOOL, Owned, PCWSTR, PWSTR}};
+use windows::{Win32::{Foundation::{CloseHandle, MAX_PATH, STILL_ACTIVE}, Media::Audio::ISimpleAudioVolume, Storage::FileSystem::FILE_FLAGS_AND_ATTRIBUTES, System::Threading::{GetExitCodeProcess, OpenProcess, PROCESS_NAME_FORMAT, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW}, UI::{Shell::{SHFILEINFOW, SHGFI_DISPLAYNAME, SHGFI_ICON, SHGFI_SMALLICON, SHGetFileInfoW}, WindowsAndMessaging::{DestroyIcon, HICON}}}, core::{BOOL, Owned, PCWSTR, PWSTR}};
 use std::{fmt, os::windows::raw::HANDLE};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -19,10 +19,20 @@ pub trait ProcessState {
   fn get_process_info(&mut self, process_id: u32) -> ProcessInfo;
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq)]
 pub struct ProcessInfo {
     pub process_name: String,
     pub process_icon: HICON,
+}
+
+impl Drop for ProcessInfo {
+    fn drop(&mut self) {
+        if !self.process_icon.is_invalid() {
+            unsafe {
+                let _ = DestroyIcon(self.process_icon);
+            }
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -61,8 +71,8 @@ impl WasapiProcess {
         }
     }
 
-    pub fn set_master_volume(&self, volume: f32) {
-      unsafe { self.volume_control.SetMasterVolume(volume, std::ptr::null()) };
+    pub fn set_master_volume(&self, volume: f32) -> Result<(), windows::core::Error> {
+      unsafe { self.volume_control.SetMasterVolume(volume, std::ptr::null()) }
     }
     pub unsafe fn get_master_volume(&self) -> Result<f32, windows::core::Error> {
       self.volume_control.GetMasterVolume()
