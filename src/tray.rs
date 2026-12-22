@@ -1,6 +1,6 @@
 use windows::{Win32::{Foundation::{CloseHandle, COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, RECT, WPARAM}, Graphics::Gdi::{BeginPaint, CreateSolidBrush, EndPaint, PAINTSTRUCT}, System::LibraryLoader::GetModuleHandleW, UI::{Shell::{NIF_GUID, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIIF_LARGE_ICON, NIIF_USER, NIM_ADD, NIM_DELETE, NIM_SETVERSION, NOTIFYICON_VERSION_4, NOTIFYICONDATAW, Shell_NotifyIconW}, WindowsAndMessaging::{CS_HREDRAW, CS_VREDRAW, CreateWindowExW, DefWindowProcW, DestroyWindow, GetClientRect, IDC_ARROW, LoadCursorW, LoadIconW, PostQuitMessage, ShowWindow, SW_HIDE, SWP_NOZORDER, SetWindowPos, WM_ACTIVATE, WM_COMMAND, WM_DESTROY, WM_PAINT, WM_SIZE, WNDCLASSEXW, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP}}}, core::{PCWSTR, w}};
 
-use crate::{C_MAIN_WINDOW, C_PROCESS_MANAGER, C_TRAY, IDC_SOUNDTRAY, IDM_EXIT, IDM_HOTKEY, IDI_SMALL, IDI_SOUNDTRAY, LowordExt, TRAY_GUID, TRAY_WINDOW_CLASS, WM_TRAY_CALLBACK, hotkeydialog::create_hotkey_window, load_resource_icon, register_window_class, resource_name, show_ui_error};
+use crate::{C_PROCESS_MANAGER, C_TRAY, IDM_ABOUT, IDC_SOUNDTRAY, IDM_EXIT, IDM_HOTKEY, IDI_SMALL, IDI_SOUNDTRAY, LowordExt, TRAY_GUID, TRAY_WINDOW_CLASS, WM_TRAY_CALLBACK, about_diag::show_about_dialog, hotkeydialog::create_hotkey_window, load_resource_icon, register_window_class, resource_name, show_ui_error};
 
 pub struct TrayWindow {
   pub h_tray_window: HWND,
@@ -173,12 +173,16 @@ pub unsafe extern "system" fn popup_wnd_proc(
         }
         WM_COMMAND => {
             match wparam.0.loword() {
+                id if id == IDM_ABOUT as u32 => {
+                    let result = unsafe { GetModuleHandleW(None) }
+                        .and_then(|instance| show_about_dialog(instance.into()));
+                    if result.is_err() {
+                        show_ui_error(w!("Could not open the About dialog."));
+                    }
+                }
                 id if id == IDM_HOTKEY as u32 => {
-                    let result = unsafe { GetModuleHandleW(None) }.and_then(|instance| {
-                        C_MAIN_WINDOW.with(|main| {
-                            create_hotkey_window(instance.into(), Some(main.get()))
-                        })
-                    });
+                    let result = unsafe { GetModuleHandleW(None) }
+                        .and_then(|instance| create_hotkey_window(instance.into()));
                     if result.is_err() {
                         show_ui_error(w!("Could not open the hotkey dialog."));
                     }

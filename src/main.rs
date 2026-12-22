@@ -11,6 +11,7 @@ use windows::{
 mod wasapi_process;
 mod processmgr;
 mod audiocontrol;
+mod about_diag;
 mod config;
 mod hotkeydialog;
 mod logger;
@@ -19,7 +20,7 @@ mod com;
 mod resources;
 
 use processmgr::ProcessManager;
-use hotkeydialog:: create_hotkey_window;
+use hotkeydialog::register_popup_tray_hotkey;
 
 use crate::{audiocontrol::register_control_window_class, com::Com, logger::{ApplicationError, initialize_logging}, resources::{load_resource_icon, resource_name}, tray::{TrayWindow, create_tray, register_tray_window_class}};
 
@@ -94,6 +95,11 @@ fn main() -> Result<(), ApplicationError> {
         .map_err(|error| ApplicationError::Initialization(format!("main window: {error}")))?;
 
     C_MAIN_WINDOW.with(|window| window.set(h_main_window));
+
+    let hotkey = config::config_load_hotkey()
+        .map_err(|error| ApplicationError::Initialization(format!("hotkey config: {error}")))?;
+    register_popup_tray_hotkey(h_main_window, hotkey)
+        .map_err(|error| ApplicationError::Initialization(format!("hotkey registration: {error}")))?;
 
     init_tray(h_main_window)?;
 

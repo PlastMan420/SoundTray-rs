@@ -1,4 +1,3 @@
-use std::ffi::c_void;
 use std::io;
 use std::os::windows::ffi::OsStrExt;
 
@@ -11,11 +10,13 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::Win32::UI::Input::KeyboardAndMouse::{RegisterHotKey, UnregisterHotKey, SetFocus};
 
-use crate::config::{get_ini_path, vk_to_hotkey_string, INI_KEY, INI_SECTION};
+use crate::{
+    C_MAIN_WINDOW, ID_HOTKEY_EXPAND,
+    config::{get_ini_path, vk_to_hotkey_string, INI_KEY, INI_SECTION},
+    show_ui_error,
+};
 
 const HOTKEY_WINDOW_CLASS: PCWSTR = w!("soundtray__HotkeyWindow");
-const HOTKEY_ID: i32 = 201;
-
 pub fn register_hotkey_window_class(instance: HINSTANCE) -> windows::core::Result<u16> {
     let cursor = unsafe { LoadCursorW(None, IDC_ARROW)? };
     let window_class = WNDCLASSW {
@@ -34,7 +35,7 @@ pub fn register_hotkey_window_class(instance: HINSTANCE) -> windows::core::Resul
     }
 }
 
-pub fn create_hotkey_window(instance: HINSTANCE, main_window: Option<HWND>) -> windows::core::Result<HWND> {
+pub fn create_hotkey_window(instance: HINSTANCE) -> windows::core::Result<HWND> {
     let window = unsafe {
       CreateWindowExW(
         WS_EX_TOPMOST,
@@ -45,10 +46,10 @@ pub fn create_hotkey_window(instance: HINSTANCE, main_window: Option<HWND>) -> w
         CW_USEDEFAULT,
         300,
         120,
-        main_window, // <-- Pass Option<HWND> directly here as owner
+        None,
         None,
         Some(instance),
-        None,        // <-- No lpParam pointer casting needed!
+        None,
       )?
     };
 
@@ -106,15 +107,15 @@ pub fn create_hotkey_window(instance: HINSTANCE, main_window: Option<HWND>) -> w
   Ok(window)
 }
 
-pub fn register_popup_tray_hotkey(window: Option<HWND>, key: u32) -> windows::core::Result<()> {
-    unsafe { RegisterHotKey(window, HOTKEY_ID, MOD_CONTROL | MOD_SHIFT, key) }
+pub fn register_popup_tray_hotkey(window: HWND, key: u32) -> windows::core::Result<()> {
+    unsafe { RegisterHotKey(Some(window), ID_HOTKEY_EXPAND as i32, MOD_CONTROL | MOD_SHIFT, key) }
 }
 
-pub fn unregister_popup_tray_hotkey(window: Option<HWND>) -> windows::core::Result<()> {
-    unsafe { UnregisterHotKey(window, HOTKEY_ID) }
+pub fn unregister_popup_tray_hotkey(window: HWND) -> windows::core::Result<()> {
+    unsafe { UnregisterHotKey(Some(window), ID_HOTKEY_EXPAND as i32) }
 }
 
-pub fn update_popup_tray_hotkey(window: Option<HWND>, key: u32) -> io::Result<()> {
+pub fn update_popup_tray_hotkey(window: HWND, key: u32) -> io::Result<()> {
     let _ = unregister_popup_tray_hotkey(window);
     register_popup_tray_hotkey(window, key).map_err(io::Error::other)?;
 
@@ -143,15 +144,6 @@ unsafe extern "system" fn hotkey_window_proc(
     lparam: LPARAM,
 ) -> LRESULT {
     match message {
-        WM_NCCREATE => {
-            let create = lparam.0 as *const CREATESTRUCTW;
-            if create.is_null() {
-                return LRESULT(0);
-            }
-            let main_window = unsafe { (*create).lpCreateParams };
-            unsafe { SetWindowLongPtrW(window, GWLP_USERDATA, main_window as isize) };
-            unsafe { DefWindowProcW(window, message, wparam, lparam) }
-        }
         WM_CREATE => {
             unsafe { SetFocus(Some(window)) };
             LRESULT(0)
@@ -162,10 +154,15 @@ unsafe extern "system" fn hotkey_window_proc(
                 return LRESULT(0);
             }
 
-            let main_window =
-                HWND(unsafe { GetWindowLongPtrW(window, GWLP_USERDATA) } as *mut c_void);
-            if update_popup_tray_hotkey(Some(main_window), key).is_ok() {
-                unsafe { DestroyWindow(window) };
+            let main_window = C_MAIN_WINDOW.with(|main| main.get());
+            match update_popup_tray_hotkey(main_window, key) {
+                Ok(()) => {
+                    let _ = unsafe { DestroyWindow(window) };
+                }
+                Err(error) => {
+                    log::error!("Updating the hotkey failed: {error}");
+                    show_ui_error(w!("Could not assign the hotkey. See the application log for details."));
+                }
             }
             LRESULT(0)
         }
