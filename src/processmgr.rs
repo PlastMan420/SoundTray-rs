@@ -30,40 +30,9 @@ const CONTROL_WIDTH: i32 = 40;
 const CONTROL_HEIGHT: i32 = 225;
 const MAX_COLS: i32 = 4;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct TrayLayout {
-    pub columns: usize,
-    pub rows: usize,
-    pub width: i32,
-    pub height: i32,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ScrollRange {
-    pub min: i32,
-    pub max: i32,
-    pub page: i32,
-    pub position: i32,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct PopupPosition {
-    pub x: i32,
-    pub y: i32,
-}
-
 pub struct RawSession {
     pub process_id: u32,
     pub volume_control: ISimpleAudioVolume,
-}
-
-pub trait ProcessTableUi {
-    fn add_control(&mut self, process_id: u32);
-    fn remove_control(&mut self, process_id: u32);
-    fn arrange_control(&mut self, process_id: u32, position: RectPosition);
-    fn update_control(&mut self, process_id: u32);
-    fn resize_tray(&mut self, width: i32, height: i32);
-    fn set_content_scroll(&mut self, range: ScrollRange);
 }
 
 pub struct WasapiAudioManager {
@@ -416,37 +385,5 @@ impl ProcessManager {
                 SWP_SHOWWINDOW | SWP_NOACTIVATE,
             );
         }
-    }
-
-    pub fn compute_scroll_range(content_height: i32, visible_height: i32, old_position: i32) -> ScrollRange {
-        let visible_height = visible_height.max(1);
-        let max = (content_height - 1).max(0);
-        let max_position = (max - visible_height + 1).max(0);
-
-        ScrollRange {
-            min: 0,
-            max,
-            page: visible_height,
-            position: old_position.clamp(0, max_position),
-        }
-    }
-
-    pub fn compute_popup_position(
-        taskbar_left: i32,
-        taskbar_top: i32,
-        taskbar_right: i32,
-        taskbar_bottom: i32,
-        content_width: i32,
-        content_height: i32,
-    ) -> Option<PopupPosition> {
-        let _ = (taskbar_left, taskbar_top, taskbar_bottom);
-        if taskbar_right == 0 && content_width == 0 {
-            return None;
-        }
-
-        Some(PopupPosition {
-            x: taskbar_right - content_width,
-            y: taskbar_top - content_height,
-        })
     }
 }

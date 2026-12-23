@@ -29,10 +29,6 @@ use crate::{wasapi_process::WasapiProcess, C_PROCESS_MANAGER};
 pub const TBM_SETRANGE: u32 = WM_USER + 6;
 pub const TBM_SETPAGESIZE: u32 = WM_USER + 21;
 
-pub const CONTROL_WIDTH: i32 = 60;
-pub const CONTROL_HEIGHT: i32 = 190;
-pub const CONTROL_SPACING: i32 = 10;
-
 pub const IDC_AUDIO_MUTE: usize = 1002;
 
 pub const IDI_ICON_VOLUME: u16 = 102;
