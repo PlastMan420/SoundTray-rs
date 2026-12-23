@@ -1,14 +1,12 @@
 use windows::{
+    core::{Error, PCWSTR},
     Win32::{
         Foundation::{HINSTANCE, HWND, LPARAM, WPARAM},
-        UI::WindowsAndMessaging::{
-            DialogBoxParamW, EndDialog, WM_CLOSE, WM_COMMAND, WM_INITDIALOG,
-        },
+        UI::WindowsAndMessaging::{DialogBoxParamW, EndDialog, WM_CLOSE, WM_COMMAND, WM_INITDIALOG},
     },
-    core::{Error, PCWSTR},
 };
 
-use crate::{IDD_ABOUTBOX, IDCANCEL_ID, IDOK_ID, LowordExt};
+use crate::{LowordExt, IDCANCEL_ID, IDD_ABOUTBOX, IDOK_ID};
 
 pub fn show_about_dialog(instance: HINSTANCE) -> windows::core::Result<()> {
     let result = unsafe {
@@ -28,12 +26,7 @@ pub fn show_about_dialog(instance: HINSTANCE) -> windows::core::Result<()> {
     }
 }
 
-unsafe extern "system" fn about_dialog_proc(
-    dialog: HWND,
-    message: u32,
-    wparam: WPARAM,
-    _lparam: LPARAM,
-) -> isize {
+unsafe extern "system" fn about_dialog_proc(dialog: HWND, message: u32, wparam: WPARAM, _lparam: LPARAM) -> isize {
     match message {
         WM_INITDIALOG => 1,
         WM_COMMAND => {

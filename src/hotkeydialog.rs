@@ -4,107 +4,104 @@ use std::os::windows::ffi::OsStrExt;
 use windows::core::{w, Error, PCWSTR};
 use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::WindowsProgramming::WritePrivateProfileStringW;
-use windows::Win32::UI::Input::KeyboardAndMouse::{
-    MOD_CONTROL, MOD_SHIFT, VK_CONTROL, VK_MENU, VK_SHIFT,
-};
+use windows::Win32::UI::Input::KeyboardAndMouse::{RegisterHotKey, SetFocus, UnregisterHotKey};
+use windows::Win32::UI::Input::KeyboardAndMouse::{MOD_CONTROL, MOD_SHIFT, VK_CONTROL, VK_MENU, VK_SHIFT};
 use windows::Win32::UI::WindowsAndMessaging::*;
-use windows::Win32::UI::Input::KeyboardAndMouse::{RegisterHotKey, UnregisterHotKey, SetFocus};
 
 use crate::{
-    C_MAIN_WINDOW, ID_HOTKEY_EXPAND,
     config::{get_ini_path, vk_to_hotkey_string, INI_KEY, INI_SECTION},
-    show_ui_error,
+    show_ui_error, C_MAIN_WINDOW, ID_HOTKEY_EXPAND,
 };
 
 const HOTKEY_WINDOW_CLASS: PCWSTR = w!("soundtray__HotkeyWindow");
 pub fn register_hotkey_window_class(instance: HINSTANCE) -> windows::core::Result<u16> {
     let cursor = unsafe { LoadCursorW(None, IDC_ARROW)? };
     let window_class = WNDCLASSW {
-      lpfnWndProc: Some(hotkey_window_proc),
-      hInstance: instance,
-      hCursor: cursor,
-      lpszClassName: HOTKEY_WINDOW_CLASS,
-      ..Default::default()
+        lpfnWndProc: Some(hotkey_window_proc),
+        hInstance: instance,
+        hCursor: cursor,
+        lpszClassName: HOTKEY_WINDOW_CLASS,
+        ..Default::default()
     };
 
     let atom = unsafe { RegisterClassW(&window_class) };
     if atom == 0 {
-      Err(Error::from_thread())
+        Err(Error::from_thread())
     } else {
-      Ok(atom)
+        Ok(atom)
     }
 }
 
 pub fn create_hotkey_window(instance: HINSTANCE) -> windows::core::Result<HWND> {
     let window = unsafe {
-      CreateWindowExW(
-        WS_EX_TOPMOST,
-        HOTKEY_WINDOW_CLASS,
-        w!("Set Hotkey"),
-        WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU,
-        CW_USEDEFAULT,
-        CW_USEDEFAULT,
-        300,
-        120,
-        None,
-        None,
-        Some(instance),
-        None,
-      )?
+        CreateWindowExW(
+            WS_EX_TOPMOST,
+            HOTKEY_WINDOW_CLASS,
+            w!("Set Hotkey"),
+            WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU,
+            CW_USEDEFAULT,
+            CW_USEDEFAULT,
+            300,
+            120,
+            None,
+            None,
+            Some(instance),
+            None,
+        )?
     };
 
     let modifier_label = unsafe {
         CreateWindowExW(
-          WINDOW_EX_STYLE::default(),
-          w!("STATIC"),
-          w!("CTRL + SHIFT +"),
-          WS_CHILD | WS_VISIBLE,
-          10,
-          10,
-          100,
-          12,
-          Some(window),
-          None,
-          Some(instance),
-          None,
+            WINDOW_EX_STYLE::default(),
+            w!("STATIC"),
+            w!("CTRL + SHIFT +"),
+            WS_CHILD | WS_VISIBLE,
+            10,
+            10,
+            100,
+            12,
+            Some(window),
+            None,
+            Some(instance),
+            None,
         )
     };
     let _modifier_label = match modifier_label {
         Ok(label) => label,
         Err(error) => {
-          unsafe { DestroyWindow(window) };
-          return Err(error);
+            unsafe { DestroyWindow(window) };
+            return Err(error);
         }
     };
 
     let prompt_label = unsafe {
-      CreateWindowExW(
-        WINDOW_EX_STYLE::default(),
-        w!("STATIC"),
-        w!("Press a key..."),
-        WS_CHILD | WS_VISIBLE,
-        10,
-        30,
-        150,
-        12,
-        Some(window),
-        None,
-        Some(instance),
-        None,
-      )
+        CreateWindowExW(
+            WINDOW_EX_STYLE::default(),
+            w!("STATIC"),
+            w!("Press a key..."),
+            WS_CHILD | WS_VISIBLE,
+            10,
+            30,
+            150,
+            12,
+            Some(window),
+            None,
+            Some(instance),
+            None,
+        )
     };
     if let Err(error) = prompt_label {
-      unsafe { DestroyWindow(window) };
-      return Err(error);
+        unsafe { DestroyWindow(window) };
+        return Err(error);
     }
 
-  unsafe {
-    ShowWindow(window, SW_SHOW);
-    SetForegroundWindow(window);
-    SetFocus(Some(window));
-  }
+    unsafe {
+        ShowWindow(window, SW_SHOW);
+        SetForegroundWindow(window);
+        SetFocus(Some(window));
+    }
 
-  Ok(window)
+    Ok(window)
 }
 
 pub fn register_popup_tray_hotkey(window: HWND, key: u32) -> windows::core::Result<()> {
@@ -137,12 +134,7 @@ pub fn update_popup_tray_hotkey(window: HWND, key: u32) -> io::Result<()> {
     .map_err(io::Error::other)
 }
 
-unsafe extern "system" fn hotkey_window_proc(
-    window: HWND,
-    message: u32,
-    wparam: WPARAM,
-    lparam: LPARAM,
-) -> LRESULT {
+unsafe extern "system" fn hotkey_window_proc(window: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     match message {
         WM_CREATE => {
             unsafe { SetFocus(Some(window)) };

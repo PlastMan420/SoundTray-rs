@@ -28,9 +28,7 @@ pub fn hotkey_string_to_vk(key: &str) -> u32 {
         "ENTER" => VK_RETURN,
         "TAB" => VK_TAB,
         "ESC" => VK_ESCAPE,
-        _ if key.len() == 1 && key.as_bytes()[0].is_ascii_uppercase() => {
-            key.as_bytes()[0] as u32
-        }
+        _ if key.len() == 1 && key.as_bytes()[0].is_ascii_uppercase() => key.as_bytes()[0] as u32,
         _ => VK_UP,
     }
 }
@@ -45,9 +43,7 @@ pub fn vk_to_hotkey_string(vk: u32) -> String {
         VK_RETURN => "ENTER".to_owned(),
         VK_TAB => "TAB".to_owned(),
         VK_ESCAPE => "ESC".to_owned(),
-        value if (b'A' as u32..=b'Z' as u32).contains(&value) => {
-            char::from_u32(value).unwrap().to_string()
-        }
+        value if (b'A' as u32..=b'Z' as u32).contains(&value) => char::from_u32(value).unwrap().to_string(),
         _ => "UP".to_owned(),
     }
 }
@@ -55,7 +51,7 @@ pub fn vk_to_hotkey_string(vk: u32) -> String {
 #[cfg(windows)]
 pub fn config_load_hotkey() -> io::Result<u32> {
     use std::os::windows::ffi::OsStrExt;
-    use windows::core::{PCWSTR};
+    use windows::core::PCWSTR;
     use windows::Win32::System::WindowsProgramming::GetPrivateProfileStringW;
 
     let path = get_ini_path()?;
@@ -66,13 +62,13 @@ pub fn config_load_hotkey() -> io::Result<u32> {
     let mut buffer = [0u16; 64];
 
     let length = unsafe {
-      GetPrivateProfileStringW(
-              PCWSTR(section_wide.as_ptr()),
-              PCWSTR(key_wide.as_ptr()),
-              PCWSTR(default_wide.as_ptr()),
-              Some(&mut buffer),
-              PCWSTR(path_wide.as_ptr()),
-          )
+        GetPrivateProfileStringW(
+            PCWSTR(section_wide.as_ptr()),
+            PCWSTR(key_wide.as_ptr()),
+            PCWSTR(default_wide.as_ptr()),
+            Some(&mut buffer),
+            PCWSTR(path_wide.as_ptr()),
+        )
     } as usize;
 
     let key = String::from_utf16_lossy(&buffer[..length]);
