@@ -8,7 +8,7 @@ log = "0.4.35"
 thiserror = "2.0.21"
 tracing = "0.1.45"
 tracing-appender = "0.2.6"
-tracing-subscriber = { version = "0.3.24", features = ["fmt"] }
+tracing-subscriber = { version = "0.3.24", default-features = false, features = ["fmt"] }
 
 [build-dependencies]
 embed-resource = "3"

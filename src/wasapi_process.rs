@@ -1,4 +1,3 @@
-use std::{fmt, os::windows::raw::HANDLE};
 use windows::{
     core::{Owned, BOOL, PCWSTR, PWSTR},
     Win32::{
@@ -16,23 +15,7 @@ use windows::{
     },
 };
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ProcessManagerError {
-    pub message: &'static str,
-}
-
-impl fmt::Display for ProcessManagerError {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str(self.message)
-    }
-}
-
-impl std::error::Error for ProcessManagerError {}
-
-pub trait ProcessState {
-    fn is_running(&mut self, process_id: u32) -> bool;
-    fn get_process_info(&mut self, process_id: u32) -> ProcessInfo;
-}
+use crate::logger::OperationError;
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct ProcessInfo {
@@ -46,23 +29,6 @@ impl Drop for ProcessInfo {
             unsafe {
                 let _ = DestroyIcon(self.process_icon);
             }
-        }
-    }
-}
-
-#[derive(Debug)]
-pub enum ProcessInfoError {
-    OpenProcess(windows::core::Error),
-    QueryImageName(windows::core::Error),
-    ShellInfo, // SHGetFileInfoW returned 0 (it has no GetLastError)
-}
-
-impl fmt::Display for ProcessInfoError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::OpenProcess(e) => write!(f, "OpenProcess failed: {e}"),
-            Self::QueryImageName(e) => write!(f, "QueryFullProcessImageNameW failed: {e}"),
-            Self::ShellInfo => write!(f, "SHGetFileInfoW failed"),
         }
     }
 }
@@ -97,8 +63,16 @@ impl WasapiProcess {
 }
 
 pub unsafe fn is_process_running_by_pid(process_id: u32) -> bool {
-    // 1. Open a handle with specific access rights
-    let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, process_id).expect("Failed to open process.");
+    // 1. Open a handle with specific access rights. Failures are reported
+    //    through the logger module; an unopenable process is simply not
+    //    running for our purposes.
+    let handle = match OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, process_id) {
+        Ok(handle) => handle,
+        Err(error) => {
+            log::warn!("pid {process_id}: OpenProcess failed: {error}");
+            return false;
+        }
+    };
     // 2. Check the execution status
     let mut exit_code: u32 = 0;
     let is_running =
@@ -112,9 +86,8 @@ pub unsafe fn is_process_running_by_pid(process_id: u32) -> bool {
     is_running
 }
 
-pub unsafe fn get_process_info(pid: u32) -> Result<ProcessInfo, ProcessInfoError> {
-    let process =
-        Owned::new(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).map_err(ProcessInfoError::OpenProcess)?);
+pub unsafe fn get_process_info(pid: u32) -> Result<ProcessInfo, OperationError> {
+    let process = Owned::new(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid)?);
 
     let mut path = [0u16; MAX_PATH as usize];
     let mut size = MAX_PATH;
@@ -125,8 +98,7 @@ pub unsafe fn get_process_info(pid: u32) -> Result<ProcessInfo, ProcessInfoError
             PWSTR(path.as_mut_ptr()),
             &mut size,
         )
-    }
-    .map_err(ProcessInfoError::QueryImageName)?;
+    }?;
 
     let mut file_info = SHFILEINFOW::default();
     let result = unsafe {
@@ -139,7 +111,8 @@ pub unsafe fn get_process_info(pid: u32) -> Result<ProcessInfo, ProcessInfoError
         )
     };
     if result == 0 {
-        return Err(ProcessInfoError::ShellInfo);
+        // SHGetFileInfoW returns 0 on failure and does not set GetLastError.
+        return Err(OperationError::ShellInfo);
     }
 
     let len = file_info

@@ -105,8 +105,8 @@ pub struct AudioControl {
 
 /// structs will be moved.
 impl AudioControl {
-    pub fn new(h_parent: HWND, process: WasapiProcess) -> Self {
-        let hinstance = unsafe { GetModuleHandleW(None).expect("Failed to get application instance") };
+    pub fn new(h_parent: HWND, process: WasapiProcess) -> windows::core::Result<Self> {
+        let hinstance = unsafe { GetModuleHandleW(None)? };
         let process_id = process.process_id;
         let process_icon = process.process_info.process_icon;
 
@@ -125,17 +125,24 @@ impl AudioControl {
                 Some(hinstance.into()), // HINSTANCE from GetModuleHandleW
                 None,                   // *const c_void, the lpParam
             )
-            .expect("Failed to create audio control window")
-        };
+        }?;
 
-        Self {
+        let s_inner_controls = unsafe { Self::setup_controls(h_control_window, process_id, process_icon)? };
+
+        Ok(Self {
             h_control_window,
             s_process_controls: process,
-            s_inner_controls: unsafe { Self::setup_controls(h_control_window, process_id, process_icon) },
-        }
+            s_inner_controls,
+        })
     }
 
-    pub unsafe fn setup_controls(h_parent: HWND, process_id: u32, process_icon: HICON) -> AudioControlInnerControls {
+    pub unsafe fn setup_controls(
+        h_parent: HWND,
+        process_id: u32,
+        process_icon: HICON,
+    ) -> windows::core::Result<AudioControlInnerControls> {
+        let hinstance = GetModuleHandleW(None)?;
+
         let h_audio_control: HWND = CreateWindowExW(
             WINDOW_EX_STYLE(0),
             w!("class__audiocontrolwindow"),
@@ -147,10 +154,9 @@ impl AudioControl {
             240,
             Some(h_parent),
             None, // menu (None/null)
-            Some(GetModuleHandleW(None).expect("Failed to setup audio control").into()),
+            Some(hinstance.into()),
             None, // lpParam
-        )
-        .expect("Failed to create h_audio_control during AudioControl::new");
+        )?;
         SetWindowLongPtrW(h_audio_control, GWLP_USERDATA, process_id as isize);
 
         let h_process_icon: HWND = CreateWindowExW(
@@ -164,10 +170,9 @@ impl AudioControl {
             20,
             Some(h_audio_control),
             None,
-            Some(GetModuleHandleW(None).expect("Failed to setup process icon").into()),
+            Some(hinstance.into()),
             None,
-        )
-        .expect("Failed to create process icon control");
+        )?;
         SendMessageW(
             h_process_icon,
             STM_SETIMAGE,
@@ -186,10 +191,9 @@ impl AudioControl {
             150,
             Some(h_audio_control),
             None, // menu (None/null)
-            Some(GetModuleHandleW(None).expect("Failed to setup audio control").into()),
+            Some(hinstance.into()),
             None, // lpParam
-        )
-        .expect("Failed to create h_audio_control during AudioControl::new");
+        )?;
         SendMessageW(
             h_audio_level_slider,
             TBM_SETRANGE,
@@ -210,17 +214,16 @@ impl AudioControl {
             90,
             Some(h_audio_control),
             Some(HMENU(std::ptr::without_provenance_mut(IDC_AUDIO_MUTE as usize))),
-            Some(GetModuleHandleW(None).expect("Failed to setup audio control").into()),
+            Some(hinstance.into()),
             None, // lpParam
-        )
-        .expect("Failed to create h_audio_mute_toggle during AudioControl::new");
+        )?;
 
-        AudioControlInnerControls {
+        Ok(AudioControlInnerControls {
             h_audio_control,
             h_process_icon,
             h_audio_level_slider,
             h_audio_mute_toggle,
-        }
+        })
     }
 
     pub unsafe fn update_ui(&self) -> windows::core::Result<()> {

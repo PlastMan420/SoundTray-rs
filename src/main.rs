@@ -3,20 +3,17 @@
 use std::cell::{Cell, RefCell};
 
 use windows::{
-    core::{w, Error, GUID, HSTRING, PCWSTR},
+    core::{w, Error, GUID, PCWSTR},
     Win32::{
         Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, WPARAM},
         Graphics::Gdi::{BeginPaint, EndPaint, GetSysColorBrush, COLOR_WINDOW, PAINTSTRUCT},
-        System::{Diagnostics::Debug::OutputDebugStringW, LibraryLoader::GetModuleHandleW},
-        UI::{
-            Shell::{Shell_NotifyIconW, NIM_DELETE},
-            WindowsAndMessaging::{
-                CreateWindowExW, DefWindowProcW, DispatchMessageW, EndDialog, GetMessageW, LoadAcceleratorsW,
-                LoadCursorW, LoadIconW, MessageBoxW, PostQuitMessage, RegisterClassExW, SetForegroundWindow,
-                ShowWindow, TranslateAcceleratorW, TranslateMessage, CS_HREDRAW, CS_VREDRAW, HACCEL, HICON,
-                HWND_MESSAGE, IDC_ARROW, MB_ICONERROR, MB_OK, MSG, SW_SHOW, WINDOW_EX_STYLE, WINDOW_STYLE, WM_APP,
-                WM_DESTROY, WM_HOTKEY, WM_LBUTTONUP, WM_PAINT, WNDCLASSEXW, WNDPROC,
-            },
+        System::LibraryLoader::GetModuleHandleW,
+        UI::WindowsAndMessaging::{
+            CreateWindowExW, DefWindowProcW, DispatchMessageW, GetMessageW, LoadAcceleratorsW, LoadCursorW,
+            MessageBoxW, PostQuitMessage, RegisterClassExW, SetForegroundWindow, ShowWindow, TranslateAcceleratorW,
+            TranslateMessage, CS_HREDRAW, CS_VREDRAW, HACCEL, HWND_MESSAGE, IDC_ARROW, MB_ICONERROR, MB_OK, MSG,
+            SW_SHOW, WINDOW_EX_STYLE, WINDOW_STYLE, WM_APP, WM_DESTROY, WM_HOTKEY, WM_LBUTTONUP, WM_PAINT, WNDCLASSEXW,
+            WNDPROC,
         },
     },
 };
@@ -38,7 +35,7 @@ use processmgr::ProcessManager;
 use crate::{
     audiocontrol::register_control_window_class,
     com::Com,
-    logger::{initialize_logging, ApplicationError},
+    logger::{initialize_logging, initialize_panic_logging, ApplicationError},
     resources::{load_resource_icon, resource_name},
     tray::{create_tray, register_tray_window_class, TrayWindow},
 };
@@ -87,17 +84,13 @@ thread_local! {
 }
 
 fn main() -> Result<(), ApplicationError> {
-    std::panic::set_hook(Box::new(|info| {
-        let msg = format!("PANIC: {info}\n{}\n", std::backtrace::Backtrace::force_capture());
-        unsafe { OutputDebugStringW(&HSTRING::from(msg.as_str())) };
-        let _ = std::fs::write("panic.log", msg); // handy if you have no debugger/DebugView
-    }));
-
     unsafe {
         let h_instance = GetModuleHandleW(None)?;
 
         let _logging_guard =
             initialize_logging().map_err(|error| ApplicationError::Initialization(format!("logging: {error}")))?;
+        // Panic reporting goes through the logger module as well.
+        initialize_panic_logging();
         Com::initialize().map_err(|error| ApplicationError::Initialization(format!("COM: {error}")))?;
 
         register_main_window_class(h_instance.into(), Some(wnd_proc))
@@ -158,7 +151,7 @@ pub fn init_process_manager(popup_hwnd: HWND, icon_owner_hwnd: HWND) -> Result<(
 }
 
 pub fn init_tray(h_main_window: HWND) -> Result<(), ApplicationError> {
-    let s_tray = create_tray(h_main_window);
+    let s_tray = create_tray(h_main_window)?;
 
     C_TRAY.with(|c| {
         *c.borrow_mut() = Some(s_tray);

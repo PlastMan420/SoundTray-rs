@@ -43,7 +43,13 @@ pub fn vk_to_hotkey_string(vk: u32) -> String {
         VK_RETURN => "ENTER".to_owned(),
         VK_TAB => "TAB".to_owned(),
         VK_ESCAPE => "ESC".to_owned(),
-        value if (b'A' as u32..=b'Z' as u32).contains(&value) => char::from_u32(value).unwrap().to_string(),
+        value if (b'A' as u32..=b'Z' as u32).contains(&value) => match char::from_u32(value) {
+            Some(c) => c.to_string(),
+            None => {
+                log::warn!("vk_to_hotkey_string: invalid char for vk {value}");
+                "UP".to_owned()
+            }
+        },
         _ => "UP".to_owned(),
     }
 }

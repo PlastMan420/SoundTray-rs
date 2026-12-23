@@ -1,7 +1,7 @@
 use windows::{
     core::{w, PCWSTR},
     Win32::{
-        Foundation::{CloseHandle, COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, RECT, WPARAM},
+        Foundation::{COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, RECT, WPARAM},
         Graphics::Gdi::{BeginPaint, CreateSolidBrush, EndPaint, PAINTSTRUCT},
         System::LibraryLoader::GetModuleHandleW,
         UI::{
@@ -39,16 +39,16 @@ impl Drop for TrayWindow {
     }
 }
 
-pub fn create_tray(h_main_window: HWND) -> TrayWindow {
-    let h_instance = unsafe { GetModuleHandleW(None).expect("Failed to get program instance") };
-    let h_tray_window = create_tray_window(h_instance.into(), h_main_window).expect("Failed to create tray window");
-    let s_tray_icon = unsafe { init_tray_icon(h_main_window, h_instance.into()) };
+pub fn create_tray(h_main_window: HWND) -> windows::core::Result<TrayWindow> {
+    let h_instance = unsafe { GetModuleHandleW(None)? };
+    let h_tray_window = create_tray_window(h_instance.into(), h_main_window)?;
+    let s_tray_icon = unsafe { init_tray_icon(h_main_window, h_instance.into())? };
 
-    TrayWindow {
+    Ok(TrayWindow {
         h_tray_window,
         h_content_window: HWND::default(),
         s_tray_icon,
-    }
+    })
 }
 
 pub fn create_tray_window(instance: HINSTANCE, owner: HWND) -> windows::core::Result<HWND> {
@@ -70,7 +70,7 @@ pub fn create_tray_window(instance: HINSTANCE, owner: HWND) -> windows::core::Re
     }
 }
 
-pub unsafe fn init_tray_icon(hwnd: HWND, h_instance: HINSTANCE) -> NOTIFYICONDATAW {
+pub unsafe fn init_tray_icon(hwnd: HWND, h_instance: HINSTANCE) -> windows::core::Result<NOTIFYICONDATAW> {
     let mut nid = NOTIFYICONDATAW {
         cbSize: size_of::<NOTIFYICONDATAW>() as u32,
         hWnd: hwnd,
@@ -78,20 +78,24 @@ pub unsafe fn init_tray_icon(hwnd: HWND, h_instance: HINSTANCE) -> NOTIFYICONDAT
         uCallbackMessage: WM_TRAY_CALLBACK,
         guidItem: TRAY_GUID,
         dwInfoFlags: NIIF_USER | NIIF_LARGE_ICON,
-        hIcon: LoadIconW(Some(h_instance), PCWSTR(IDI_SOUNDTRAY as *const u16))
-            .expect("Failed to load tray icon resource"),
+        hIcon: LoadIconW(Some(h_instance), PCWSTR(IDI_SOUNDTRAY as *const u16))?,
         ..Default::default()
     };
 
     let tip: Vec<u16> = "My Application".encode_utf16().chain(Some(0)).collect();
     nid.szTip[..tip.len()].copy_from_slice(&tip);
 
-    let _ = Shell_NotifyIconW(NIM_ADD, &nid);
+    if !Shell_NotifyIconW(NIM_ADD, &nid).as_bool() {
+        log::error!("Failed to add the tray icon");
+    }
 
     nid.Anonymous.uVersion = NOTIFYICON_VERSION_4;
-    let _ = Shell_NotifyIconW(NIM_SETVERSION, &nid);
 
-    nid
+    if !Shell_NotifyIconW(NIM_SETVERSION, &nid).as_bool() {
+        log::warn!("Failed to set the tray icon version");
+    }
+
+    Ok(nid)
 }
 
 pub fn register_tray_window_class(instance: HINSTANCE) -> windows::core::Result<u16> {
@@ -178,14 +182,16 @@ pub unsafe extern "system" fn popup_wnd_proc(window: HWND, message: u32, wparam:
                 id if id == IDM_ABOUT as u32 => {
                     let result =
                         unsafe { GetModuleHandleW(None) }.and_then(|instance| show_about_dialog(instance.into()));
-                    if result.is_err() {
+                    if let Err(error) = result {
+                        log::error!("Could not open the About dialog: {error}");
                         show_ui_error(w!("Could not open the About dialog."));
                     }
                 }
                 id if id == IDM_HOTKEY as u32 => {
                     let result =
                         unsafe { GetModuleHandleW(None) }.and_then(|instance| create_hotkey_window(instance.into()));
-                    if result.is_err() {
+                    if let Err(error) = result {
+                        log::error!("Could not open the hotkey dialog: {error}");
                         show_ui_error(w!("Could not open the hotkey dialog."));
                     }
                 }

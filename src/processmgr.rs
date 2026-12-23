@@ -2,14 +2,14 @@ use std::collections::hash_map::Entry;
 use std::collections::HashMap;
 
 use crate::TRAY_GUID; // Ensure TRAY_GUID is accessible
-use windows::core::{w, Interface, HSTRING};
+use windows::core::{w, Interface};
 use windows::Win32::Foundation::RECT;
 use windows::Win32::Media::Audio::{
     eMultimedia, eRender, IAudioSessionControl2, IAudioSessionEnumerator, IAudioSessionManager2, IMMDevice,
     ISimpleAudioVolume, MMDeviceEnumerator,
 };
 use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_ALL};
-use windows::Win32::System::Diagnostics::Debug::OutputDebugStringW;
+
 use windows::Win32::UI::Controls::SetScrollInfo;
 use windows::Win32::UI::Shell::{Shell_NotifyIconGetRect, NOTIFYICONIDENTIFIER};
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -192,9 +192,6 @@ impl ProcessManager {
     pub fn update_audio_processes_list(&mut self, tray_window_hwnd: HWND) {
         let new_processes = self.enumerate_audio_sessions(&self.audio_device);
         log::info!("update_audio_processes_list: found {} processes", new_processes.len());
-        if new_processes.is_empty() {
-            unsafe { OutputDebugStringW(&HSTRING::from("Enumerated 0 audio sessions.\n")) };
-        }
         self.update_process_table(tray_window_hwnd, new_processes);
     }
 
@@ -224,7 +221,12 @@ impl ProcessManager {
 
                 let process = WasapiProcess::new(process_id, info, session.volume_control);
                 // Constructing AudioControl creates its child windows (the C++ Draw()).
-                slot.insert(AudioControl::new(tray_window_hwnd, process));
+                match AudioControl::new(tray_window_hwnd, process) {
+                    Ok(control) => {
+                        slot.insert(control);
+                    }
+                    Err(e) => log::warn!("pid {process_id}: failed to create audio control: {e}"),
+                }
             }
         }
 
